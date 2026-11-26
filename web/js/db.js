@@ -94,7 +94,8 @@ function fail(context, error) {
   if (!error) return;
   console.error('[BunkSoft]', context, error);
   const msg = error.message || String(error);
-  if (/row-level security/i.test(msg)) throw new Error('You do not have permission to do that.');
+  if (/row-level security/i.test(msg))
+    throw new Error('You do not have permission to do that. Ask the owner or a manager.');
   if (/duplicate key/i.test(msg)) throw new Error('That entry already exists.');
   if (/JWT|session/i.test(msg)) throw new Error('Your session expired — please sign in again.');
   throw new Error(msg);
@@ -102,6 +103,15 @@ function fail(context, error) {
 async function run(context, q) {
   const { data, error } = await q;
   if (error) fail(context, error);
+  return data;
+}
+/* An update or delete the database's rules filter out does not fail: it just
+   touches no rows. Without this check the app said "Expense removed." when
+   nothing had been removed. Use with a query that ends in .select('id'). */
+async function runOne(context, q) {
+  const data = await run(context, q);
+  if (!data || (Array.isArray(data) && !data.length))
+    throw new Error('Only the owner or a manager can change this.');
   return data;
 }
 
@@ -120,7 +130,29 @@ async function run(context, q) {
    PostgREST caches the schema, so a column added a moment ago can still read
    as missing. fixes.sql ends with `notify pgrst, 'reload schema'` for that
    reason; anyone hitting it anyway can reload the page. */
-let MIGRATION = null;                 /* null = not asked yet */
+let MIGRATION = null;
+/* save_shift() from fixes_nov.sql: null = not tried yet, false = not there */
+let SAVE_RPC = null;                 /* null = not asked yet */
+/* Ledger rows, newest first, from credit_txns rows in that order and the
+   customer's current balance. */
+function ledgerRows(list, balance) {
+  /* the same rule as the customer_balances view: sales add, payments take away */
+  const effect = t => t.kind === 'payment' ? -Number(t.amount) : t.kind === 'sale' ? Number(t.amount) : 0;
+  let running = Number(balance) || 0;
+  return list.map(t => {
+    const row = {
+      id: t.id, date: t.day, type: t.kind, amount: Number(t.amount),
+      label: t.kind === 'payment' ? (t.mode || 'Cash') + (t.note ? ' · ' + t.note : '')
+           : t.kind === 'opening' ? 'Opening balance'
+           : (t.slip_no ? 'Slip ' + t.slip_no : 'Credit sale'),
+      qty: Number(t.qty) || 0,
+      bal: Math.round(running * 100) / 100
+    };
+    running -= effect(t);
+    return row;
+  });
+}
+
 export function migrationReady() { return MIGRATION === true; }
 export function migrationChecked() { return MIGRATION !== null; }
 
@@ -264,6 +296,16 @@ export const repo = {
     }
     return run('insertProduct', sb.from('products').insert(row).select('id').single());
   },
+  /* fixes_nov.sql: the audit trail, newest first. Owners and managers only;
+     the database returns nothing to anyone else. */
+  loadAudit(limit = 200) {
+    return run('audit', sb.from('bunk_audit').select('*').eq('bunk_id', this.bunkId)
+      .order('at', { ascending: false }).limit(limit));
+  },
+  /* fixes_nov.sql: the stock already in a tank on day one. */
+  setOpeningStock(tankId, qty) {
+    return run('setOpeningStock', sb.rpc('set_opening_stock', { p_bunk: this.bunkId, p_tank: tankId, p_qty: qty }));
+  },
   archiveProduct(id) {
     return run('archiveProduct', sb.from('products').update({ archived: true }).eq('id', id));
   },
@@ -304,43 +346,48 @@ export const repo = {
      its last line disagreed with the outstanding figure above it. Backwards
      reconciles by construction — the newest row always lands exactly on the
      balance the view reports, however many older rows were fetched. */
+  /* Balances only: one small query, run after every save. The ledger rows
+     used to come with it, up to 4,000 of them on every single save, which
+     is slow on forecourt mobile data. A customer's rows are now fetched when
+     their ledger, a receipt or a statement is opened (loadLedger). */
   async loadCustomers() {
-    const LEDGER_ROWS = 4000;
-    const [bal, txns] = await Promise.all([
-      run('balances', sb.from('customer_balances').select('*').eq('bunk_id', this.bunkId).eq('archived', false)),
-      run('txns', sb.from('credit_txns').select('*').eq('bunk_id', this.bunkId)
-        .order('day', { ascending: false }).order('created_at', { ascending: false })
-        .limit(LEDGER_ROWS))
-    ]);
-    const truncated = (txns || []).length >= LEDGER_ROWS;
-    const byCust = {};
-    (txns || []).forEach(t => (byCust[t.customer_id] = byCust[t.customer_id] || []).push(t));
+    const bal = await run('balances', sb.from('customer_balances').select('*')
+      .eq('bunk_id', this.bunkId).eq('archived', false));
+    return (bal || []).map(c => ({
+      id: c.customer_id, name: c.name, phone: c.phone || '', vehicle: c.vehicle || '',
+      limit: Number(c.credit_limit), opening: Number(c.opening_balance),
+      balance: Number(c.balance)
+    })).sort((a, b) => b.balance - a.balance);
+  },
 
-    return (bal || []).map(c => {
-      const list = byCust[c.customer_id] || [];      /* newest first */
-      const effect = t => t.kind === 'payment' ? -Number(t.amount) : Number(t.amount);
-      let running = Number(c.balance);               /* the figure the database stands behind */
-      const rows = list.map(t => {
-        const row = {
-          id: t.id, date: t.day, type: t.kind, amount: Number(t.amount),
-          label: t.kind === 'payment' ? (t.mode || 'Cash') + (t.note ? ' · ' + t.note : '')
-               : t.kind === 'opening' ? 'Opening balance'
-               : (t.slip_no ? 'Slip ' + t.slip_no : 'Credit sale'),
-          bal: Math.round(running * 100) / 100       /* balance AFTER this entry */
-        };
-        running -= effect(t);                        /* step back to before it */
-        return row;
-      });
-      return {
-        id: c.customer_id, name: c.name, phone: c.phone || '', vehicle: c.vehicle || '',
-        limit: Number(c.credit_limit), opening: Number(c.opening_balance),
-        balance: Number(c.balance),
-        /* true when older entries exist that this page did not fetch, so the
-           ledger can say so rather than look complete */
-        partial: truncated && list.length > 0,
-        txns: rows
-      };
-    }).sort((a, b) => b.balance - a.balance);
+  /* One customer's ledger, newest first, each row carrying the balance AFTER
+     it. Worked backwards from the balance the database stands behind, so the
+     top row always agrees with the outstanding figure. */
+  async loadLedger(customerId, balance) {
+    const CAP = 5000;
+    const list = await run('ledger', sb.from('credit_txns').select('*')
+      .eq('bunk_id', this.bunkId).eq('customer_id', customerId)
+      .order('day', { ascending: false }).order('created_at', { ascending: false })
+      .limit(CAP));
+    return { rows: ledgerRows(list || [], balance), partial: (list || []).length >= CAP };
+  },
+
+  /* Every customer's ledger at once, for the CSV export only. */
+  async loadAllLedgers(customers) {
+    const PAGE = 1000, all = [];
+    for (let page = 0; page < 50; page++) {
+      const rows = await run('ledgers', sb.from('credit_txns').select('*').eq('bunk_id', this.bunkId)
+        .order('day', { ascending: false }).order('created_at', { ascending: false })
+        .range(page * PAGE, page * PAGE + PAGE - 1));
+      if (!rows || !rows.length) break;
+      all.push(...rows);
+      if (rows.length < PAGE) break;
+    }
+    const by = {};
+    all.forEach(t => (by[t.customer_id] = by[t.customer_id] || []).push(t));
+    const out = {};
+    (customers || []).forEach(c => { out[c.id] = ledgerRows(by[c.id] || [], c.balance); });
+    return out;
   },
 
   addCustomer(c) {
@@ -565,6 +612,37 @@ export const repo = {
        of readings disappears with nothing to say so. When we know the row we
        loaded, update THAT revision; 0 rows back means somebody saved in the
        meantime. */
+    /* fixes_nov.sql: the shift and its readings in one transaction, so a
+       dropped connection cannot leave a closed shift with cash and no
+       readings (D-1). Falls back to the two-step save below only on a
+       database that has not had that migration. */
+    if (SAVE_RPC !== false) {
+      const reads = (nozzles || []).map(n => {
+        const r = sh.readings[n.id] || {};
+        return { nozzle_id: n.id, tank_id: n.tank || null, opening_reading: r.open || 0,
+          closing_reading: r.close || 0, test_litres: r.test || 0, rollover_add: r.rollover || 0 };
+      });
+      const { data, error } = await sb.rpc('save_shift', {
+        p_bunk: this.bunkId, p_day: date, p_name: name,
+        p_shift: { operator: sh.operator || '', closed: !!sh.closed,
+          closed_at: sh.closed ? (sh.closedAtISO || null) : null,
+          cash: sh.cash || 0, card: sh.card || 0, upi: sh.upi || 0, bank: sh.bank || 0,
+          other_amount: sh.other?.amount || 0, other_cost: sh.other?.cost || 0,
+          other_note: sh.other?.note || '',
+          rates_at_close: sh.closed ? (sh.ratesAtClose || rates || null) : null },
+        p_readings: reads,
+        p_expected: (sh.id && sh.updatedAt) ? sh.updatedAt : null
+      });
+      if (!error) { SAVE_RPC = true; return data.id; }
+      if (!missingFunction(error)) {
+        if (/somebody else saved/i.test(error.message || '')) {
+          const e = new Error(error.message); e.code = 'stale'; throw e;
+        }
+        fail('saveShift', error);
+      }
+      SAVE_RPC = false;
+    }
+
     let shiftId;
     if (sh.id && sh.updatedAt) {
       const { data: hit } = await withFallback('updateShift', () => sb.from('shifts')
@@ -601,7 +679,7 @@ export const repo = {
       .eq('bunk_id', this.bunkId).eq('day', date).eq('name', name).maybeSingle());
     if (!s) return;
     /* readings cascade, which unwinds their effect on tank stock */
-    return run('deleteShift', sb.from('shifts').delete().eq('id', s.id));
+    return runOne('deleteShift', sb.from('shifts').delete().eq('id', s.id).select('id'));
   },
 
   addCreditSlip(date, shiftId, slip) {
@@ -617,7 +695,7 @@ export const repo = {
       amount: p.amount, mode: p.mode || 'Cash', note: p.note || null
     }).select('id').single());
   },
-  deleteTxn(id) { return run('deleteTxn', sb.from('credit_txns').delete().eq('id', id)); },
+  deleteTxn(id) { return runOne('deleteTxn', sb.from('credit_txns').delete().eq('id', id).select('id')); },
 
   addExpense(date, e) {
     return run('addExpense', sb.from('expenses').insert({
@@ -625,7 +703,7 @@ export const repo = {
       amount: e.amount, note: e.note || null
     }).select('id').single());
   },
-  deleteExpense(id) { return run('deleteExpense', sb.from('expenses').delete().eq('id', id)); },
+  deleteExpense(id) { return runOne('deleteExpense', sb.from('expenses').delete().eq('id', id).select('id')); },
 
   addReceipt(date, r) {
     return run('addReceipt', sb.from('fuel_receipts').insert({
@@ -633,7 +711,7 @@ export const repo = {
       qty: r.qty, rate: r.rate || 0, invoice_no: r.invoice || null, tanker_no: r.truck || null
     }).select('id').single());
   },
-  deleteReceipt(id) { return run('deleteReceipt', sb.from('fuel_receipts').delete().eq('id', id)); },
+  deleteReceipt(id) { return runOne('deleteReceipt', sb.from('fuel_receipts').delete().eq('id', id).select('id')); },
 
   /* The book figure is read on the server, inside the same statement that
      writes the dip and under a row lock. It used to be sent from the browser:
@@ -662,12 +740,12 @@ export const repo = {
     }).select('id').single());
     return { id: made.id, book, dip: Number(d.dip), variation: Number(d.dip) - book };
   },
-  deleteDip(id) { return run('deleteDip', sb.from('dip_readings').delete().eq('id', id)); },
+  deleteDip(id) { return runOne('deleteDip', sb.from('dip_readings').delete().eq('id', id).select('id')); },
 
   addDeposit(date, d) {
     return run('addDeposit', sb.from('cash_deposits').insert({
       bunk_id: this.bunkId, day: date, amount: d.amount, bank: d.bank || null, ref: d.ref || null
     }).select('id').single());
   },
-  deleteDeposit(id) { return run('deleteDeposit', sb.from('cash_deposits').delete().eq('id', id)); }
+  deleteDeposit(id) { return runOne('deleteDeposit', sb.from('cash_deposits').delete().eq('id', id).select('id')); }
 };

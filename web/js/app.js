@@ -222,7 +222,11 @@ function dayTotals(date){
   return out;
 }
 /* The day's cash position: what came in, what went out, what should be in the drawer. */
+/* The cash in the drawer at the end of a day: what was counted if anyone
+   counted it, the book figure otherwise. */
 function closingCashOf(date){
+  const cb=S.days[date]?cashBook(date):null;
+  if(cb&&cb.counted!==null)return cb.counted;
   const day=S.days[date]; if(!day)return 0;
   const T=dayTotals(date);
   const rc=(day.payments||[]).filter(p=>isCash(p.mode)).reduce((a,b)=>a+num(b.amount),0);
@@ -265,7 +269,7 @@ export function setSessionEmail(e){ SESSION_EMAIL=e||''; }
    success message or a report. A failure re-reads the day as well: when the
    write was refused because somebody else had already saved, the point is to
    put their entries on screen. */
-async function mutate(fn,okMsg){
+async function mutate(fn,okMsg,opts){
   if(BUSY)return false;
   BUSY=true; renderStatus();
   let ok=false;
@@ -275,8 +279,9 @@ async function mutate(fn,okMsg){
     if(okMsg)toast(okMsg);
     ok=true;
   }catch(e){
-    toast(e.message||'Could not save.');
-    try{ await refreshDay(); }catch(_){}
+    const keep=opts&&opts.keepOnFail&&opts.keepOnFail(e);
+    toast((e.message||'Could not save.')+(keep&&/fetch|network/i.test(e.message||'')?' Nothing was saved; your entries are still here — try again.':''));
+    if(!keep){ try{ await refreshDay(); }catch(_){} }
   }finally{
     BUSY=false; render();
   }
@@ -295,6 +300,7 @@ async function refreshDay(){
   try{ S.openings=await repo.lastClosings(S.date); }catch(_){ S.openings=S.openings||{}; }
   const [tanks,customers]=await Promise.all([repo.loadTanks(),repo.loadCustomers()]);
   S.tanks=tanks; S.customers=customers;
+  S.ledger=null;               /* any save may have changed it: reload on next open */
 }
 async function refreshConfig(){
   S.config=await repo.loadConfig();
@@ -369,6 +375,14 @@ export async function seedDemoData(onProgress){
   ];
   const custIds=[];
   for(const c of custs){ const r=await repo.addCustomer(c); custIds.push(r.id); }
+  /* Start every tank half full. The sample used to begin at 0 L, so its own
+     sales took the book below zero and the empty-tank rule then refused the
+     next real shift (M-6). Half leaves room for the sample's tanker loads; a
+     top-up today, after the history, leaves no tank near empty. A tank that
+     already has history keeps its stock. */
+  for(const t of S.tanks){
+    try{ await repo.setOpeningStock(t.id,Math.round(num(t.capacity)*0.5)); }catch(_){ /* has history, or an old database */ }
+  }
 
   const rates={}; const RATE={ms:[102.63,99.35],hsd:[94.24,91.72],xp:[112.40,108.05]};
   cfg.products.forEach(p=>{ const r=RATE[p.code]||[100,97]; rates[p.id]={sell:r[0],buy:r[1]}; });
@@ -432,6 +446,15 @@ export async function seedDemoData(onProgress){
     cash=Math.round(avail-dep);
     if(onProgress)onProgress(++step,total);
   }
+  /* A tanker today for any tank the sample left below a quarter full. */
+  for(const t of await repo.loadTanks()){
+    const cap=num(t.capacity), have=Math.max(0,num(t.stock));
+    if(cap&&have<cap*0.25){
+      const r=rates[t.product]||{buy:90};
+      try{ await repo.addReceipt(today(),{tank:t.id,product:t.product,qty:Math.round(cap*0.7-have),
+        rate:r.buy,invoice:'IOC/T'+String(t.id).slice(-4).toUpperCase(),truck:'TN 45 K 2026'}); }catch(_){}
+    }
+  }
   function tankFor(productId){
     const t=S.tanks.find(x=>x.product===productId); return t?t.id:(S.tanks[0]||{}).id;
   }
@@ -448,6 +471,23 @@ const IC={
   setup:'<circle cx="12" cy="12" r="3.2"/><path d="M19.4 14.5a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-2.87 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.93-1.15l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 3 14.1a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.15-2.93l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9.9 3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.93 1.15l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 21 9.9a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1.1z"/>'
 };
 const svgIcon=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${IC[k]||IC.dash}</svg>`;
+/* Actions only an owner or manager may take (C-2). The database refuses them
+   to an operator anyway (supabase/fixes_nov.sql); this list makes the screen
+   agree, so an operator never presses a button that cannot work. */
+const MANAGER_ONLY=new Set(['loadaudit','openstock','delpay','delreceipt','deldip','delexpense','deldeposit',
+  'newcust','savecust','rates','saverates','unlockopen']);
+/* Actions that write records dated S.date. None of them may be dated in the
+   future (M-1): rates are the exception, set a day ahead. */
+const DATED=new Set(['saveshift','clearshift','addcredit','delcredit','savepay','addreceipt',
+  'adddip','addexpense','savecash','carrycash','adddeposit']);
+/* An operator works on today, and yesterday for a night shift past midnight. */
+const inOpWindow=d=>repo.canConfigure()||(d>=shiftDate(today(),-1)&&d<=today());
+function readOnlyReason(){
+  if(S.date>today())return dmy(S.date)+' is in the future. Entries can only be made for today or earlier.';
+  if(!inOpWindow(S.date))return 'Operators can make entries for today and yesterday only. Ask the owner or a manager to change '+dmy(S.date)+'.';
+  return '';
+}
+
 const TABS=[['dash','Dashboard'],['shift','Sales Entry'],['stock','Stock'],['expense','Expenses'],['report','PL Reports'],['credit','Credit'],['setup','Settings']];
 function render(){
   const view=$('#view');
@@ -473,6 +513,7 @@ function render(){
   $('#curDate').value=S.date;
   $('#tabs').innerHTML=TABS.map(([k,t])=>`<button class="nv" data-tab="${k}" aria-current="${S.tab===k}">${svgIcon(k)}<span>${t}</span></button>`).join('');
   renderRateBoard();
+  pruneForRole();
   const fn={dash:vDash,shift:vShift,stock:vStock,credit:vCredit,expense:vExpense,report:vReport,setup:vSetup}[S.tab]||vDash;
   if(SHOW_TEAM&&S.tab==='setup'&&repo.canConfigure()&&!S.membersLoaded){
     S.membersLoaded=true;
@@ -480,10 +521,20 @@ function render(){
   }
   view.innerHTML=migrationBanner()+storageBanner()+fn();
   if(S.modal)$('#layer').innerHTML=S.modal(); else $('#layer').innerHTML='';
+  pruneForRole();
   wireLive();
   fitChartLabels();
   /* phone: the nav is a horizontal strip — keep the active section in view */
   if(window.innerWidth<=900) $('#tabs .nv[aria-current="true"]')?.scrollIntoView({block:'nearest',inline:'center'});
+}
+/* An operator does not see buttons for things only an owner or manager may
+   do. Removed after rendering, from one list, rather than tested in thirty
+   places in the views. */
+function pruneForRole(){
+  if(repo.canConfigure())return;
+  document.querySelectorAll('#view [data-act], #layer [data-act], #rateBoard [data-act]').forEach(el=>{
+    if(MANAGER_ONLY.has(el.dataset.act))el.remove();
+  });
 }
 const banner=h=>`<div class="banner">${h}</div>`;
 function renderStatus(){
@@ -796,16 +847,24 @@ function vShift(){
   const day=getDay(S.date); const nm=S.shift;
   if(!day.shifts[nm])day.shifts[nm]=blankShift();
   const sh=day.shifts[nm], t=shiftTotals(day,nm);
+  /* A closed shift has been signed and handed over: an operator can read it
+     but not change it (C-1). Nor can anyone enter a shift for a future date,
+     or an operator for a date outside today and yesterday. */
+  const lockReason=sh.closed&&!repo.canConfigure()
+    ?'This shift is closed and handed over'+(sh.closedAt?' (at '+esc(sh.closedAt)+')':'')+'. Only the owner or a manager can change it.'
+    :readOnlyReason();
+  const ro=!!lockReason, dis=ro?' disabled':'';
   return `
-  <div class="panel">
+  <div class="panel${ro?' ro':''}">
     <div class="ph">
       <h2>Shift entry</h2><span class="hint">${dmy(S.date)}</span><span class="spacer"></span>
       ${S.config.shifts.map(x=>`<button class="tb" data-act="setshift" data-shift="${esc(x)}" style="${x===nm?'border-color:var(--accent);color:var(--accent)':''}">${esc(x)}</button>`).join('')}
     </div>
     <div class="pb">
+      ${ro?`<div class="banner warn" id="shiftLock"><b>Read only.</b> ${lockReason}</div>`:''}
       <div class="fr" style="max-width:560px">
-        <label class="f"><span>Operator / cashier</span><input type="text" id="f_operator" value="${esc(sh.operator||'')}" placeholder="Name on the shift sheet"></label>
-        <label class="f"><span>Status</span><select id="f_closed"><option value="0"${!sh.closed?' selected':''}>Draft</option><option value="1"${sh.closed?' selected':''}>Closed &amp; handed over</option></select></label>
+        <label class="f"><span>Operator / cashier</span><input type="text" id="f_operator" value="${esc(sh.operator||'')}" placeholder="Name on the shift sheet"${dis}></label>
+        <label class="f"><span>Status</span><select id="f_closed"${dis}><option value="0"${!sh.closed?' selected':''}>Draft</option><option value="1"${sh.closed?' selected':''}>Closed &amp; handed over</option></select></label>
       </div>
 
       <div class="sectitle">Nozzle meter readings</div>
@@ -821,16 +880,16 @@ function vShift(){
           <td><b>${esc(l.noz.name)}</b>${l.noz.archived?' <span class="chip" title="This nozzle has been retired. Its past readings stay on the books.">retired</span>':''}</td>
           <td><span class="chip"><i class="dot" style="background:${pcol(l.noz.product)}"></i>${esc(prod(l.noz.product).short)}</span></td>
           <td class="r"><input class="mono r" type="number" step="0.01" data-fld="open" value="${l.open||''}" style="text-align:right"${S.openUnlocked?'':' readonly tabindex="-1"'} title="${S.openUnlocked?'Unlocked. Correct this only if the meter was reset or swapped.':'Carried from the previous shift\'s closing. An owner or manager can unlock it if a meter was reset or swapped.'}"></td>
-          <td class="r"><input class="mono r" type="number" step="0.01" data-fld="close" value="${l.close||''}" style="text-align:right" placeholder="totalizer"></td>
-          <td class="r"><input class="mono r" type="number" step="0.01" data-fld="test" value="${l.test||''}" style="text-align:right" placeholder="0"></td>
-          <td class="r"><input class="mono r" type="number" step="1" data-fld="roll" value="${l.rollover||''}" style="text-align:right" placeholder="0" title="Only when the totalizer wrapped past all nines. Use the Check readings button to fill this in."></td>
+          <td class="r"><input class="mono r" type="number" step="0.01" min="0" inputmode="decimal" data-fld="close" value="${l.close||''}" style="text-align:right" placeholder="totalizer"${dis}></td>
+          <td class="r"><input class="mono r" type="number" step="0.01" min="0" inputmode="decimal" data-fld="test" value="${l.test||''}" style="text-align:right" placeholder="0"${dis}></td>
+          <td class="r"><input class="mono r" type="number" step="1" min="0" inputmode="numeric" data-fld="roll" value="${l.rollover||''}" style="text-align:right" placeholder="0" title="Only when the totalizer wrapped past all nines. Use the Check readings button to fill this in."${dis}></td>
           <td class="r num" data-out="qty">${nf(l.qty,2)}</td>
           <td class="r num" style="color:var(--ink-3)">${nf(l.rate,2)}</td>
           <td class="r num" data-out="amt">${money(l.amount)}</td></tr>`).join('')}
           <tr class="totalrow"><td colspan="6">Total</td><td class="r num" id="tQty">${nf(t.qty,2)}</td><td></td><td class="r num" id="tAmt">${money(t.fuel)}</td></tr>
         </tbody></table></div>
       <div class="setupnote" id="nozWarn">Opening is carried from the previous shift's closing and cannot be typed over — that is what stops a meter being walked backwards. Test litres are returned to the tank and are not billed. Rollover stays 0 unless the totalizer wrapped past all nines; if a closing is below its opening the app will offer to record the wrap for you.</div>
-      ${repo.canConfigure()?`<div style="margin-top:8px">
+      ${repo.canConfigure()&&!ro?`<div style="margin-top:8px">
         <button class="btn ghost sm" data-act="unlockopen">${S.openUnlocked?'Lock opening readings':'Correct an opening reading'}</button>
         ${S.openUnlocked?'<span class="hint" style="margin-left:8px">Openings are editable until you save or leave this shift.</span>':''}
       </div>`:''}
@@ -841,7 +900,7 @@ function vShift(){
         <tbody id="creditRows">${(sh.credit||[]).map(c=>{const cu=cust(c.cust);return `<tr>
           <td>${esc(cu?cu.name:'Deleted account')}</td><td>${esc(c.vehicle||'—')}</td><td class="num">${esc(c.slip||'—')}</td>
           <td class="r num">${c.qty?nf(c.qty,2):'—'}</td><td class="r num">${money(c.amount)}</td>
-          <td class="r"><button class="x" data-act="delcredit" data-id="${esc(c.id)}" title="Remove slip">✕</button></td></tr>`;}).join('')
+          <td class="r">${ro?'':`<button class="x" data-act="delcredit" data-id="${esc(c.id)}" title="Remove slip">✕</button>`}</td></tr>`;}).join('')
           ||'<tr><td colspan="6" class="empty">No credit sales in this shift.</td></tr>'}
         </tbody></table></div>
       ${(day.unassignedCredit||[]).length?`<div class="setupnote" style="border-color:var(--wrn,#caa)">
@@ -853,7 +912,7 @@ function vShift(){
           <td class="r num">${money(c.amount)}</td>
           <td class="r"><button class="x" data-act="delcredit" data-id="${esc(c.id)}" title="Remove slip">✕</button></td></tr>`;}).join('')}
         </tbody></table></div></div>`:''}
-      ${S.customers.length?`<div class="fr" style="margin-top:10px">
+      ${ro?'':S.customers.length?`<div class="fr" style="margin-top:10px">
         <label class="f"><span>Customer</span><select id="cr_cust">${S.customers.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>
         <label class="f"><span>Product</span><select id="cr_prod">${activeProducts().map(p=>`<option value="${esc(p.id)}">${esc(p.short)}</option>`).join('')}</select></label>
         <label class="f"><span>Litres</span><input type="number" step="0.01" id="cr_qty" placeholder="0.00"></label>
@@ -864,12 +923,12 @@ function vShift(){
 
       <div class="sectitle">Collections &amp; other sales</div>
       <div class="fr" style="max-width:820px">
-        <label class="f"><span>Cash ₹</span><input type="number" step="0.01" id="f_cash" value="${sh.cash||''}" placeholder="0"></label>
-        <label class="f"><span>Card ₹</span><input type="number" step="0.01" id="f_card" value="${sh.card||''}" placeholder="0"></label>
-        <label class="f"><span>UPI ₹</span><input type="number" step="0.01" id="f_upi" value="${sh.upi||''}" placeholder="0"></label>
-        <label class="f"><span>Bank transfer ₹</span><input type="number" step="0.01" id="f_bank" value="${sh.bank||''}" placeholder="0"></label>
-        <label class="f"><span>Lube / other sale ₹</span><input type="number" step="0.01" id="f_other" value="${sh.other?.amount||''}" placeholder="0"></label>
-        <label class="f"><span>Cost of that ₹</span><input type="number" step="0.01" id="f_othercost" value="${sh.other?.cost||''}" placeholder="0"></label>
+        <label class="f"><span>Cash ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_cash" value="${sh.cash||''}" placeholder="0"${dis}></label>
+        <label class="f"><span>Card ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_card" value="${sh.card||''}" placeholder="0"${dis}></label>
+        <label class="f"><span>UPI ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_upi" value="${sh.upi||''}" placeholder="0"${dis}></label>
+        <label class="f"><span>Bank transfer ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_bank" value="${sh.bank||''}" placeholder="0"${dis}></label>
+        <label class="f"><span>Lube / other sale ₹</span><input type="number" step="0.01" min="0" id="f_other" value="${sh.other?.amount||''}" placeholder="0"${dis}></label>
+        <label class="f"><span>Cost of that ₹</span><input type="number" step="0.01" min="0" id="f_othercost" value="${sh.other?.cost||''}" placeholder="0"${dis}></label>
       </div>
 
       <div class="meter" style="margin-top:14px">
@@ -881,11 +940,11 @@ function vShift(){
       </div>
 
       <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
+        ${ro?(sh.closed?`<button class="btn ghost" data-act="shiftreport" data-shift="${esc(nm)}">View closing report</button>`:''):`
         <button class="btn" data-act="saveshift">Save shift</button>
         <button class="btn ghost" data-act="saveshift" data-close="1">Save &amp; close shift</button>
-        ${day.shifts[nm]&&(t.qty||t.accounted)&&(!sh.closed||repo.canConfigure())
-          ?'<button class="btn ghost" data-act="clearshift" style="margin-left:auto">Clear this shift</button>':''}
-        ${sh.closed&&!repo.canConfigure()?'<span class="hint" style="margin-left:auto">A closed shift can only be cleared by the owner or a manager.</span>':''}
+        ${day.shifts[nm]&&(t.qty||t.accounted)
+          ?'<button class="btn ghost" data-act="clearshift" style="margin-left:auto">Clear this shift</button>':''}`}
       </div>
     </div>
   </div>`;
@@ -1228,6 +1287,15 @@ function vSetup(){
       </tbody></table></div>
       <div class="pb" style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" data-act="savetanks">Save tanks</button>
         <button class="btn ghost" data-act="addtank">Add tank</button></div>
+      ${repo.canConfigure()&&S.tanks.length?`<div class="pb" style="padding-top:0">
+        <div class="sectitle" style="margin-top:0">Opening stock</div>
+        <div class="setupnote" style="margin:0 0 10px">For a tank that is new to BunkSoft: enter what is in it today, from the dip chart.
+          It is refused once a tank has any sale, delivery or dip on record — from then on, a dip on the Stock page corrects it.</div>
+        <div class="fr" style="max-width:560px">
+          <label class="f"><span>Tank</span><select id="os_tank">${S.tanks.map(t=>`<option value="${esc(t.id)}">${esc(t.name)} · ${esc(prod(t.product).short)}</option>`).join('')}</select></label>
+          <label class="f"><span>Litres in the tank <b class="req" title="Required">*</b></span><input type="number" step="1" min="0" id="os_qty" placeholder="from dip chart"></label>
+          <button class="btn ghost" data-act="openstock">Set opening stock</button>
+        </div></div>`:''}
       <div class="pb" style="padding-top:0"><div class="setupnote" style="margin:0">Book stock is shown, not edited.
         The database owns it — sales reduce it, decantation raises it — so two people entering shifts at once
         cannot corrupt it. To correct it, record a dip under <b>Stock</b>; that sets the figure and leaves a trail.</div></div>
@@ -1290,6 +1358,50 @@ function vSetup(){
       Entries are stored in your Supabase database and shared live with everyone you give access to.
       Sample data is for testing — load it into a test bunk, never a live one.
     </div></div>
+  </div>
+  ${repo.canConfigure()?vAudit():''}`;
+}
+
+/* ---- C-3: who changed what ---- */
+const AUDIT_TABLE={shifts:'Shift',readings:'Meter reading',credit_customers:'Credit account',
+  credit_txns:'Credit entry',fuel_receipts:'Decantation',dip_readings:'Dip reading',expenses:'Expense',
+  cash_deposits:'Bank deposit',business_days:'Day sheet',products:'Product',tanks:'Tank',nozzles:'Nozzle'};
+const AUDIT_OP={INSERT:'added',UPDATE:'changed',DELETE:'deleted',OPENING_STOCK:'opening stock set'};
+const AUDIT_SKIP=new Set(['id','bunk_id','updated_at','created_at','current_stock','received_at','taken_at',
+  'deposited_at','shift_id','customer_id','tank_id','product_id','nozzle_id','rates_at_close','rates']);
+const auditVal=v=>v===null||v===undefined||v===''?'—':typeof v==='boolean'?(v?'yes':'no')
+  :typeof v==='number'||/^-?\d+(\.\d+)?$/.test(String(v))?nf(Number(v),2).replace(/\.00$/,''):String(v).slice(0,40);
+function auditWhat(a){
+  const o=a.old_row||{}, n=a.new_row||{};
+  let what=(AUDIT_TABLE[a.table_name]||a.table_name);
+  if(a.table_name==='credit_txns')what=((n.kind||o.kind)==='payment'?'Credit payment':(n.kind||o.kind)==='opening'?'Opening balance':'Credit slip');
+  if(a.table_name==='shifts')what+=' '+(n.name||o.name||'')+' · '+dshort(n.day||o.day||'');
+  return what+' '+(AUDIT_OP[a.op]||a.op.toLowerCase());
+}
+function auditDetail(a){
+  const o=a.old_row||{}, n=a.new_row||{};
+  if(a.op==='UPDATE'||a.op==='OPENING_STOCK'){
+    const keys=Object.keys(n).filter(k=>(a.op==='OPENING_STOCK'||!AUDIT_SKIP.has(k))&&JSON.stringify(o[k])!==JSON.stringify(n[k]));
+    return keys.map(k=>k.replace(/_/g,' ')+' '+auditVal(o[k])+' → '+auditVal(n[k])).join('; ');
+  }
+  const r=a.op==='DELETE'?o:n;
+  return ['name','head','amount','qty','cash','closing_reading','dip_qty','credit_limit','invoice_no','slip_no','day']
+    .filter(k=>r[k]!==undefined&&r[k]!==null&&r[k]!=='').slice(0,4)
+    .map(k=>k.replace(/_/g,' ')+' '+auditVal(r[k])).join(' · ');
+}
+function vAudit(){
+  const rows=S.audit;
+  return `<div class="panel">
+    <div class="ph"><h2>Activity log</h2><span class="hint">who changed what</span><span class="spacer"></span>
+      <button class="btn ghost sm" data-act="loadaudit">${rows?'Refresh':'Show recent changes'}</button></div>
+    ${rows===undefined||rows===null?`<div class="pb"><div class="setupnote" style="margin:0">Every entry, change and deletion is recorded with who made it and the figures before and after. Only the owner and managers can see this log, and nobody can edit it.</div></div>`
+    :typeof rows==='string'?`<div class="pb"><div class="setupnote" style="margin:0">${esc(rows)}</div></div>`
+    :`<div class="pb tight"><div class="tw" style="max-height:60vh;overflow-y:auto"><table id="auditTable">
+      <thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr></thead>
+      <tbody>${rows.map(a=>`<tr><td class="num" style="white-space:nowrap">${esc(new Date(a.at).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}))}</td>
+        <td>${esc(a.actor_name||'—')}<div class="hint">${esc(a.actor_role||'')}</div></td>
+        <td>${esc(auditWhat(a))}</td><td style="color:var(--ink-2)">${esc(auditDetail(a))}</td></tr>`).join('')
+        ||'<tr><td colspan="4" class="empty">No changes recorded yet.</td></tr>'}</tbody></table></div></div>`}
   </div>`;
 }
 
@@ -1418,6 +1530,7 @@ document.addEventListener('click',async e=>{
     'savepay':()=>savePayForm(),
     'delpay':()=>mutate(()=>repo.deleteTxn(b.dataset.id),'Receipt removed.'),
     'payreceipt':()=>openPayReceipt(b.dataset.cust,b.dataset.id),
+    'ledgerpdf':()=>pdfLedger(b.dataset.id),
     'copy-pay':()=>copyText(payText()),
     'pdf-pay':()=>pdfPayReceipt(),
 
@@ -1439,12 +1552,22 @@ document.addEventListener('click',async e=>{
     'delexpense':()=>mutate(()=>repo.deleteExpense(b.dataset.id),'Expense removed.'),
     'savecash':()=>mutate(()=>repo.saveDayCash(S.date,num($('#cb_open').value),
       $('#cb_count').value===''?null:num($('#cb_count').value)),'Cash book updated.'),
-    'carrycash':()=>{
-      const prev=Object.keys(S.days).filter(k=>k<S.date).sort().pop();
-      if(!prev)return toast('No earlier day on record.');
-      const v=closingCashOf(prev);
+    /* H-2: today opens with the cash that was actually COUNTED in the drawer
+       last night, not the book figure. Carrying the book figure repeated a
+       shortage every day after it, as if the missing cash were still there.
+       And it is the calendar day before, loaded if need be — not whichever
+       earlier day happened to be in memory. */
+    'carrycash':async()=>{
+      const prev=shiftDate(S.date,-1);
+      if(!S.loadedDates.has(prev)){ await loadRange(prev,prev); }
+      const pd=S.days[prev];
+      const has=pd&&((pd.shifts&&Object.keys(pd.shifts).length)||pd.cashCounted!=null||num(pd.openingCash));
+      if(!has)return toast('Nothing is on record for '+dmy(prev)+'. Enter the opening cash by hand.');
+      const c=cashBook(prev), counted=c.counted!==null;
+      const v=counted?c.counted:c.closing;
       $('#cb_open').value=v;
-      toast('Carried '+money(v)+' from '+dmy(prev)+'. Press Save to confirm.');
+      toast('Carried '+money(v)+(counted?', the cash counted on ':', the book closing for ')+dmy(prev)+
+        (counted?'':' (cash was not counted that day)')+'. Press Save to confirm.');
     },
     'adddeposit':()=>{
       const amt=num($('#dp_amt').value);
@@ -1531,11 +1654,12 @@ document.addEventListener('click',async e=>{
       if(touched){ await repo.ensureDay(S.date,dayRates); await repo.saveRates(S.date,dayRates); }
       await refreshConfig();
     },'Products saved.'),
-    'addprod':()=>mutate(async()=>{
-      await repo.saveProduct({name:'New product',short:'NEW',sell:0,buy:0,
-        sort:(activeProducts().length||0)+1});
-      await refreshConfig();
-    },'Product added.'),
+    /* Used to insert a placeholder with the fixed code "new". The database
+       allows each code once per bunk, archived products included, so the
+       first press worked and every press after it failed. A form now asks
+       for the real figures and the code is made unique. */
+    'addprod':()=>openProdForm(),
+    'saveprod':()=>saveProdForm(),
     'delprod':()=>mutate(async()=>{ await repo.archiveProduct(b.dataset.id); await refreshConfig(); },'Product removed.'),
     'savetanks':()=>mutate(async()=>{
       for(const tr of $$('#view tr[data-tid]')){
@@ -1552,6 +1676,21 @@ document.addEventListener('click',async e=>{
         capacity:10000,min:1500,sort:S.tanks.length+1});
       await refreshConfig();
     },'Tank added.'),
+    'loadaudit':async()=>{
+      try{ S.audit=await repo.loadAudit(200); }
+      catch(e){ S.audit=/bunk_audit|schema cache|does not exist/i.test(e.message||'')
+        ?'The activity log needs supabase/fixes_nov.sql to be run in the Supabase SQL editor.'
+        :(e.message||'Could not load the activity log.'); }
+      render();
+    },
+    'openstock':()=>{
+      const tid=$('#os_tank').value, t=tank(tid), raw=$('#os_qty').value.trim(), q=num(raw);
+      if(!t)return toast('Pick a tank.');
+      if(raw===''||q<0)return bad('#os_qty','Enter the litres in the tank.');
+      if(q>num(t.capacity))return bad('#os_qty',t.name+' holds only '+nf(t.capacity,0)+' L.');
+      return mutate(async()=>{ await repo.setOpeningStock(tid,q); await refreshConfig(); },
+        t.name+' opening stock set to '+nf(q,0)+' L.');
+    },
     'deltank':()=>mutate(async()=>{ await repo.archiveTank(b.dataset.id); await refreshConfig(); },'Tank removed.'),
     'savenoz':()=>mutate(async()=>{
       for(const tr of $$('#view tr[data-nid]')){
@@ -1589,7 +1728,11 @@ document.addEventListener('click',async e=>{
       },'Sample data loaded.');
     }
   };
-  if(A[act]){ e.preventDefault(); await A[act](); }
+  if(!A[act])return;
+  e.preventDefault();
+  if(MANAGER_ONLY.has(act)&&!repo.canConfigure())return toast('Only the owner or a manager can do that.');
+  if(DATED.has(act)){ const why=readOnlyReason(); if(why)return toast(why); }
+  await A[act]();
 });
 
 /* ids from Postgres are uuids with dashes — fine in CSS selectors only if escaped */
@@ -1613,8 +1756,13 @@ function readMeterRows(){
   const rows=[];
   $$('#nozTable tbody tr[data-noz]').forEach(tr=>{
     const g=f=>num($(`input[data-fld="${f}"]`,tr)?.value);
-    rows.push({tr,id:tr.dataset.noz,noz:nozzle(tr.dataset.noz),
-      open:g('open'),close:g('close'),test:g('test'),roll:g('roll')});
+    /* A blank closing box is "not read yet", not a reading of 0. Read as 0 it
+       fell below the opening and the app offered it as a meter rollover — one
+       hurried OK booked a whole wrap of the totalizer as sold (D-2). */
+    const blank=String($(`input[data-fld="close"]`,tr)?.value??'').trim()==='';
+    const open=g('open');
+    rows.push({tr,id:tr.dataset.noz,noz:nozzle(tr.dataset.noz),blank,
+      open,close:blank?open:g('close'),test:g('test'),roll:g('roll')});
   });
   return rows;
 }
@@ -1652,6 +1800,7 @@ function checkTanks(rows){
 function checkMeters(rows){
   for(const r of rows){
     const name=r.noz?r.noz.name:'This nozzle';
+    if(r.blank){ if(r.test>0)return name+': enter the closing reading before any test litres.'; continue; }
     if(r.open<0||r.close<0)return name+': a meter reading cannot be negative.';
     if(r.test<0)return name+': test litres cannot be negative.';
     let moved=r.close+r.roll-r.open;
@@ -1678,6 +1827,13 @@ function saveShift(close){
   const day=getDay(S.date), nm=S.shift;
   const sh=day.shifts[nm]||blankShift();
   const wasClosed=!!sh.closed;
+  if(wasClosed&&!repo.canConfigure())
+    return toast('This shift is closed and handed over. Only the owner or a manager can change it.');
+  /* H-3: a negative collection is never a real figure. */
+  for(const [id,label] of [['#f_cash','Cash'],['#f_card','Card'],['#f_upi','UPI'],['#f_bank','Bank transfer'],
+                           ['#f_other','Lube / other sale'],['#f_othercost','Its cost']]){
+    if(num($(id)?.value)<0)return bad(id,label+' cannot be negative.');
+  }
   const rows=readMeterRows();
   const badRead=checkMeters(rows);
   if(badRead){ toast(badRead); return; }
@@ -1695,6 +1851,14 @@ function saveShift(close){
   }
 
   const closing=close?true:$('#f_closed').value==='1';
+  /* Closing a shift with a nozzle not read is almost always a missed box.
+     Say which, and let them confirm it really sold nothing. */
+  if(closing){
+    const unread=rows.filter(r=>r.blank&&r.noz&&!r.noz.archived);
+    if(unread.length&&!confirm('No closing reading for '+unread.map(r=>r.noz.name).join(', ')+'.\n\n'+
+       'OK records '+(unread.length>1?'them':'it')+' as no sale (closing = opening).\n'+
+       'Cancel lets you enter the reading.'))return;
+  }
   /* A shift cannot be closed against a rate card that is not set: the sale
      would be valued at zero and the handover would show the whole take as
      short. The margin needs the purchase rate too, but that is a warning. */
@@ -1728,17 +1892,27 @@ function saveShift(close){
   rows.forEach(r=>{ sh.readings[r.id]={open:r.open,close:r.close,test:r.test,rollover:r.roll}; });
   /* Freeze the rate card onto the shift as it closes, so a later revision
      does not restate a handover that has already been signed. */
+  /* Frozen at the FIRST close and kept through a reopen, so re-closing a
+     shift does not restate it at whatever the rates are now (M-4). */
   if(sh.closed&&!sh.ratesAtClose)sh.ratesAtClose=clone(day.rates||currentRates());
-  if(!sh.closed)sh.ratesAtClose=null;
   day.shifts[nm]=sh;
   S.openUnlocked=false;          /* relock as soon as the correction is saved */
   /* The database recalculates tank stock from the readings we send. */
+  /* D-1: if the save fails — a dropped connection, a refusal — the database
+     has kept nothing of it (one transaction), so keep what the operator typed
+     on screen to try again, and put the status back as it was. Reloading
+     from the database here used to wipe every reading they had entered. */
+  const typed={closed:wasClosed,closedAtISO:sh.closedAtISO};
   return mutate(async()=>{
     await repo.ensureDay(S.date,day.rates&&Object.keys(day.rates).length?day.rates:currentRates());
     /* nozzlesFor, not the active list: a retired nozzle this shift still has
        a reading for must keep being written, or its litres vanish. */
     await repo.saveShift(S.date,nm,sh,nozzlesFor(sh),day.rates||currentRates());
-  }).then(ok=>{
+  },'',{keepOnFail:e=>{
+    if(e&&e.code==='stale')return false;        /* their entries win: reload */
+    sh.closed=typed.closed; if(!typed.closed)sh.closedAtISO=null;
+    return true;
+  }}).then(ok=>{
     if(!ok)return;
     if(sh.closed&&(close||!wasClosed)){ openShiftReport(S.date,nm); toast(nm+' shift closed.'); }
     else toast('Shift saved.');
@@ -1748,13 +1922,24 @@ function saveShift(close){
 function addCredit(){
   const day=getDay(S.date), nm=S.shift;
   const cid=$('#cr_cust').value, pid=$('#cr_prod').value, qty=num($('#cr_qty').value);
-  let amt=num($('#cr_amt').value); if(!amt&&qty)amt=qty*(day.rates[pid]?.sell||0);
-  if(qty<0)return toast('Litres cannot be negative.');
+  const rate=num(day.rates[pid]?.sell);
+  let amt=num($('#cr_amt').value); if(!amt&&qty)amt=r2(qty*rate);
+  if(qty<0)return bad('#cr_qty','Litres cannot be negative.');
+  if(num($('#cr_amt').value)<0)return bad('#cr_amt','The amount cannot be negative.');
   if(amt<=0)return toast('Enter litres or an amount.');
   const c=cust(cid); if(!c)return toast('Pick a customer.');
+  /* M-3: litres and amount typed separately must agree with the rate board,
+     or the slip bills one figure and the stock moves by another. */
+  if(qty>0&&num($('#cr_amt').value)>0&&rate>0&&Math.abs(amt-qty*rate)>1&&
+     !confirm(nf(qty,2)+' L of '+prod(pid).short+' at '+money(rate)+' is '+money(qty*rate)+
+              ', but the slip says '+money(amt)+'.\n\nSave the slip at '+money(amt)+' anyway?'))return;
   /* A credit limit that is never enforced is a limit in name only. The owner
      can still allow it — the point is that it is a decision, not an accident. */
   const limit=num(c.limit);
+  /* M-2: going over a limit is the owner's decision, not the forecourt's. */
+  if(limit&&num(c.balance)+amt>limit&&!repo.canConfigure())
+    return toast(c.name+' would be '+money(num(c.balance)+amt-limit)+' over the credit limit of '+money(limit)+
+                 '. Only the owner or a manager can allow that.');
   if(limit&&num(c.balance)+amt>limit&&
      !confirm(c.name+' has a credit limit of '+money(limit)+' and owes '+money(c.balance)+'.\n\n'+
               'This slip takes the outstanding to '+money(num(c.balance)+amt)+
@@ -1836,6 +2021,55 @@ function openRates(){
     `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="saverates">Save rates</button>`);
   render();
 }
+/* ---- products ---- */
+function openProdForm(){
+  if(!repo.canConfigure())return toast('Only the owner or a manager can add products.');
+  const req='<b class="req" title="Required">*</b>';
+  S.modal=wrapModal('New product',
+    `<div class="fr">
+      <label class="f"><span>Product name ${req}</span><input type="text" id="np_name" maxlength="40" placeholder="e.g. Speed 97"></label>
+      <label class="f"><span>Short name ${req}</span><input type="text" id="np_short" maxlength="8" placeholder="e.g. SP97"></label>
+      <label class="f"><span>Selling rate ₹/L ${req}</span><input type="number" step="0.01" min="0.01" id="np_sell" placeholder="0.00"></label>
+      <label class="f"><span>Purchase rate ₹/L ${req}</span><input type="number" step="0.01" min="0.01" id="np_buy" placeholder="0.00"></label>
+    </div>
+    <div class="setupnote" style="margin:12px 0 0">To sell it, add a tank for it under Tanks and point a nozzle at that tank.</div>`,
+    `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="saveprod">Add product</button>`);
+  render();
+}
+/* A code free among ALL this bunk's products, archived ones too: the
+   database's unique (bunk_id, code) counts those as well. */
+function freeProductCode(short){
+  const base=(String(short).toLowerCase().replace(/[^a-z0-9]/g,'')||'prod').slice(0,12);
+  const taken=new Set((S.config.products||[]).map(p=>String(p.code)));
+  if(!taken.has(base))return base;
+  for(let i=2;i<1000;i++){ if(!taken.has(base+i))return base+i; }
+  return base+Date.now().toString(36);
+}
+function saveProdForm(){
+  const name=$('#np_name').value.trim(), short=$('#np_short').value.trim().toUpperCase();
+  const sell=num($('#np_sell').value), buy=num($('#np_buy').value);
+  if(!name)return bad('#np_name','Enter the product name.');
+  if(!short)return bad('#np_short','Enter a short name, as it should appear on the rate board.');
+  const clash=activeProducts().find(p=>String(p.short).toUpperCase()===short);
+  if(clash)return bad('#np_short',clash.name+' already uses the short name '+short+'.');
+  if($('#np_sell').value.trim()===''||sell<=0)return bad('#np_sell','Enter the selling rate.');
+  if($('#np_buy').value.trim()===''||buy<=0)return bad('#np_buy','Enter the purchase rate.');
+  if(buy>sell&&!confirm('The purchase rate '+money(buy)+' is above the selling rate '+money(sell)+
+     '.\n\nEvery litre would sell at a loss. Add it anyway?'))return;
+  S.modal=null;
+  return mutate(async()=>{
+    const res=await repo.saveProduct({name,short,sell,buy,code:freeProductCode(short),
+      sort:(activeProducts().length||0)+1});
+    /* Today's rate board is a saved copy; put the new product on it too, so a
+       shift can close without "no selling rate set". */
+    if(S.date>=today()&&res&&res.id){
+      const dayRates={...(getDay(S.date).rates||currentRates()),[res.id]:{sell,buy}};
+      await repo.ensureDay(S.date,dayRates); await repo.saveRates(S.date,dayRates);
+    }
+    await refreshConfig();
+  },name+' added. Add a tank for it to start selling.');
+}
+
 function openCust(){
   S.modal=wrapModal('New credit account',
     `<div class="fr">
@@ -1884,11 +2118,12 @@ function savePayForm(){
       if(!ok)return;
       /* Hand them the slip straight away. The newest payment for this
          customer on this date is the one just written. */
-      const fresh=cust(c.id); if(!fresh)return;
-      const t=(fresh.txns||[]).find(x=>x.type==='payment'&&x.date===S.date
-        &&Math.abs(num(x.amount)-amt)<0.01);
-      if(t)openPayReceipt(c.id,t.id);
-      else toast('Receipt saved. Open it from the Receipts list below.');
+      return ensureLedger(c.id).then(L=>{
+        const t=(L?L.rows:[]).find(x=>x.type==='payment'&&x.date===S.date
+          &&Math.abs(num(x.amount)-amt)<0.01);
+        if(t)openPayReceipt(c.id,t.id);
+        else toast('Receipt saved. Open it from the Receipts list below.');
+      });
     });
 }
 /* ============================ payment receipt ============================
@@ -1929,12 +2164,14 @@ const receiptNo=(txn)=>'RC-'+String(txn.date||'').replace(/-/g,'').slice(2)+'-'+
 
 function payData(custId,txnId){
   const c=cust(custId); if(!c)return null;
-  const txn=(c.txns||[]).find(t=>t.id===txnId&&t.type==='payment');
+  const L=ledgerOf(custId);
+  const txn=(L?L.rows:[]).find(t=>t.id===txnId&&t.type==='payment');
   if(!txn)return null;
   const after=num(txn.bal), paid=num(txn.amount);
   return {c,txn,paid,before:r2(after+paid),after:r2(after)};
 }
-function openPayReceipt(custId,txnId){
+async function openPayReceipt(custId,txnId){
+  if(!ledgerOf(custId)){ try{ await ensureLedger(custId); }catch(e){ return toast(e.message||'Could not load the ledger.'); } }
   if(!payData(custId,txnId))return toast('That receipt is no longer on record.');
   S.report={pay:{cust:custId,txn:txnId}}; S.modal=vPayReceipt; render();
 }
@@ -2033,23 +2270,88 @@ async function pdfPayReceipt(){
   await savePdf(doc,'receipt-'+receiptNo(txn)+'.pdf');
 }
 
-function openLedger(id){
+/* The customer's whole statement as a PDF: the same table as the ledger on
+   screen, every row of it, newest first, with totals under it. */
+async function pdfLedger(id){
   const c=cust(id); if(!c)return;
-  const rows=(c.txns||[]).slice(0,60);
+  let lib; try{ lib=await pdfReady(); }catch(e){ return toast('Could not load the PDF library. Check the connection and try again.'); }
+  let L=ledgerOf(id); if(!L){ try{ L=await ensureLedger(id); }catch(e){ return toast(e.message||'Could not load the ledger.'); } }
+  const rows=L?L.rows:[];
+  const debit=rows.filter(t=>t.type!=='payment').reduce((a,t)=>a+num(t.amount),0);
+  const credit=rows.filter(t=>t.type==='payment').reduce((a,t)=>a+num(t.amount),0);
+  const over=num(c.limit)&&num(c.balance)>num(c.limit);
+  const doc=new lib.jsPDF({unit:'pt',format:'a4'});
+  let y=pdfHead(doc,'ACCOUNT STATEMENT','As on '+dmy(today()));
+  y=pdfCards(doc,y,[
+    {k:'Outstanding',v:R2(c.balance),s:num(c.balance)>0.5?'due from customer':'nothing due',
+      tint:num(c.balance)>0.5?[253,241,224]:[226,245,236],ink:num(c.balance)>0.5?[176,96,0]:[14,122,78]},
+    {k:'Credit limit',v:num(c.limit)?R(c.limit):'—',s:num(c.limit)?(over?'over limit':'within limit'):'no limit set',
+      tint:over?[252,228,233]:[228,238,253],ink:over?[200,30,66]:BLUE},
+    {k:'Total debit',v:R2(debit),s:'sales and opening',tint:[228,238,253],ink:BLUE},
+    {k:'Total credit',v:R2(credit),s:'payments received',tint:[226,245,236],ink:[14,122,78]}
+  ]);
+  y=pdfSec(doc,y,'Customer');
+  y=pdfRows(doc,y,[
+    ['Name',c.name],
+    ...(c.vehicle?[['Vehicle',c.vehicle]]:[]),
+    ...(c.phone?[['Phone',c.phone]]:[]),
+    ['Entries',String(rows.length)+(L&&L.partial?' (most recent only)':'')]
+  ]);
+  y=pdfSec(doc,y,'Ledger');
+  if(rows.length){
+    y=pdfTable(doc,y,['Date','Detail','Debit','Credit','Balance'],
+      [...rows.map(t=>[t.date?dmy(t.date):'—',t.label||'',
+        t.type!=='payment'?R2(t.amount):'',t.type==='payment'?R2(t.amount):'',R2(t.bal)]),
+       [{content:'Total',styles:{fontStyle:'bold'}},'',
+        {content:R2(debit),styles:{fontStyle:'bold'}},{content:R2(credit),styles:{fontStyle:'bold'}},
+        {content:R2(c.balance),styles:{fontStyle:'bold'}}]],
+      {0:{cellWidth:62},2:{halign:'right',cellWidth:80},3:{halign:'right',cellWidth:80},4:{halign:'right',cellWidth:86}});
+  } else {
+    y=pdfRows(doc,y,[['No transactions yet.','']]);
+  }
+  pdfFinish(doc,false,y);
+  const slug=String(c.name).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)||'customer';
+  await savePdf(doc,'ledger-'+slug+'-'+today()+'.pdf');
+}
+
+/* A customer's ledger, loaded when it is opened. Kept for the one customer
+   on screen; any save clears it, so a reopened ledger is always current. */
+function ledgerOf(id){ return S.ledger&&S.ledger.id===id?S.ledger:null; }
+async function ensureLedger(id){
+  const c=cust(id); if(!c)return null;
+  const L=await repo.loadLedger(id,c.balance);
+  const rows=L.rows.slice();
+  /* The opening balance lives on the account, not as an entry, so the ledger
+     never showed it: the rows did not add up to the outstanding figure above
+     them. It goes in as the oldest row. Left out when only the most recent
+     entries were loaded, where it would sit in the wrong place. */
+  if(!L.partial&&num(c.opening)){
+    rows.push({id:'opening-'+id,date:rows.length?rows.at(-1).date:'',type:'opening',
+      amount:num(c.opening),label:'Opening balance',bal:r2(num(c.opening))});
+  }
+  S.ledger={id,rows,partial:L.partial};
+  return S.ledger;
+}
+const LEDGER_ON_SCREEN=300;
+async function openLedger(id){
+  const c=cust(id); if(!c)return;
+  let L; try{ L=await ensureLedger(id); }catch(e){ return toast(e.message||'Could not load the ledger.'); }
+  const all=L?L.rows:[], rows=all.slice(0,LEDGER_ON_SCREEN);
   S.modal=wrapModal(esc(c.name)+' · ledger',
     `<div class="stats" style="margin:0 0 14px">
       ${stat('Outstanding',money(c.balance),c.vehicle||'—',num(c.balance)>0?'wrn':'')}
       ${stat('Limit',num(c.limit)?money(c.limit):'—',num(c.limit)&&num(c.balance)>num(c.limit)?'over limit':'within limit',num(c.limit)&&num(c.balance)>num(c.limit)?'neg':'')}
       ${stat('Phone',esc(c.phone||'—'),'')}
     </div>
-    ${c.partial?`<div class="setupnote" style="margin:0 0 10px">Only the most recent transactions are shown. The outstanding figure above is the full balance from the database; the running balance in the last rows of this list starts from the oldest entry shown.</div>`:''}
+    ${L&&L.partial?`<div class="setupnote" style="margin:0 0 10px">Only the most recent ${nf(all.length,0)} transactions are loaded. The outstanding figure above is the full balance from the database.</div>`
+      :all.length>rows.length?`<div class="setupnote" style="margin:0 0 10px">Showing the latest ${rows.length} of ${nf(all.length,0)} entries. The PDF has all of them.</div>`:''}
     <div class="tw" style="max-height:44vh;overflow-y:auto"><table><thead><tr><th>Date</th><th>Detail</th><th class="r">Debit</th><th class="r">Credit</th><th class="r">Balance</th><th></th></tr></thead>
-    <tbody>${rows.length?rows.map(t=>`<tr><td class="num">${dshort(t.date)}</td><td>${esc(t.label||t.ref||'')}</td>
+    <tbody>${rows.length?rows.map(t=>`<tr><td class="num">${t.date?dshort(t.date):'—'}</td><td>${esc(t.label||t.ref||'')}</td>
       <td class="r num">${t.type!=='payment'?money(t.amount):''}</td><td class="r num">${t.type==='payment'?money(t.amount):''}</td>
       <td class="r num">${money(t.bal)}</td>
       <td class="r">${t.type==='payment'?`<button class="btn ghost sm" data-act="payreceipt" data-id="${esc(t.id)}" data-cust="${esc(id)}">Receipt</button>`:''}</td></tr>`).join('')
       :'<tr><td colspan="6" class="empty">No transactions yet.</td></tr>'}</tbody></table></div>`,
-    `<button class="btn ghost" data-act="closemodal">Close</button><button class="btn" data-act="pay" data-id="${esc(id)}">Receive payment</button>`);
+    `<button class="btn ghost" data-act="closemodal">Close</button><button class="btn ghost" data-act="ledgerpdf" data-id="${esc(id)}">Download PDF</button><button class="btn" data-act="pay" data-id="${esc(id)}">Receive payment</button>`);
   render();
 }
 
@@ -2434,7 +2736,16 @@ async function pdfDay(date){
 }
 
 /* ---- CSV export ---- */
-const cell=v=>{const s=String(v??'');return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
+/* H-4: a text cell that starts with = + - @ (or a tab or carriage return) is
+   run by Excel as a formula. A customer named =HYPERLINK(...) became a live
+   link in the owner's spreadsheet. Such text gets a leading apostrophe, which
+   Excel shows as plain text. Numbers are left alone, so -500 stays a number. */
+const cell=v=>{
+  if(typeof v==='number')return String(v);
+  let s=String(v??'');
+  if(/^[=+\-@\t\r]/.test(s)&&!/^-?\d+(\.\d+)?$/.test(s))s="'"+s;
+  return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
+};
 function csv(filename,rows){
   const text=rows.map(r=>r.map(cell).join(',')).join('\r\n');
   download(new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}),filename);
@@ -2470,19 +2781,22 @@ function exportDayBook(){
   });
   csv('day-book-'+from+'-to-'+to+'.csv',rows);
 }
-function exportCredit(){
+async function exportCredit(){
+  let led; try{ led=await repo.loadAllLedgers(S.customers); }catch(e){ return toast(e.message||'Could not load the ledgers.'); }
   const rows=[['Customer','Vehicle','Phone','Limit','Outstanding']];
   S.customers.forEach(c=>rows.push([c.name,c.vehicle||'',c.phone||'',num(c.limit).toFixed(2),num(c.balance).toFixed(2)]));
   rows.push([],['Ledger']); rows.push(['Customer','Date','Type','Detail','Amount','Balance']);
-  S.customers.forEach(c=>(c.txns||[]).forEach(t=>rows.push([c.name,t.date,t.type,t.label||'',num(t.amount).toFixed(2),num(t.bal).toFixed(2)])));
+  S.customers.forEach(c=>(led[c.id]||[]).forEach(t=>rows.push([c.name,t.date,t.type,t.label||'',num(t.amount).toFixed(2),num(t.bal).toFixed(2)])));
   csv('credit-ledger-'+today()+'.csv',rows);
 }
 
 
-/* Handles for the test harness and for support sessions. */
 /* A small surface for the test suites and for support work in the console.
-   Nothing in the app reads from here. */
-window.BunkSoft={ get S(){return S;}, repo, get repoRole(){return repo.role;}, LABEL_PX,
+   Nothing in the app reads from here. L-1: it used to be on every live site,
+   handing the app's state and data layer to anyone with the browser console.
+   Now only on a local machine, or when config.js sets debug: true. */
+const DEBUG_HANDLE=['localhost','127.0.0.1'].includes(location.hostname)||!!window.BUNKSOFT_CONFIG?.debug;
+if(DEBUG_HANDLE)window.BunkSoft={ get S(){return S;}, repo, get repoRole(){return repo.role;}, LABEL_PX,
   cashBook, dayTotals, shiftTotals, shiftLines, lastClose, strayCredit,
   activeNozzles, activeProducts, nozzlesFor, ratesOf, missingDays,
   render, getDay };

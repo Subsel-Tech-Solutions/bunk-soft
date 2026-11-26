@@ -57,7 +57,29 @@ export function createFakeClient(T, state) {
     if (col && row && Object.prototype.hasOwnProperty.call(row, col)) throw schemaCacheError(col);
   }
 
-  const BEFORE_WRITE = { readings: saneReading };
+  /* trg_row_sane() in fixes_nov.sql */
+  const chk = (bad, msg) => { if (bad) { const e = new Error(msg); e.code = '23514'; throw e; } };
+  const future = (r, extra = 0) => { if (noMigration()) return;
+    chk(r.day && r.day > shiftIso(todayIso(), extra), 'Entries cannot be dated in the future.'); };
+  const BEFORE_WRITE = {
+    readings: saneReading,
+    shifts: r => { future(r); if (noMigration()) return;
+      chk(['cash','card','upi','bank','other_amount','other_cost'].some(k => +(r[k] || 0) < 0),
+        'Cash, card, UPI, bank and other figures cannot be negative.'); },
+    expenses: r => { future(r); if (!noMigration()) chk(!(+r.amount > 0), 'The amount must be more than zero.'); },
+    cash_deposits: r => { future(r); if (!noMigration()) chk(!(+r.amount > 0), 'The amount must be more than zero.'); },
+    credit_txns: r => { future(r); if (!noMigration()) chk(!(+r.amount > 0), 'The amount must be more than zero.'); },
+    business_days: r => future(r, 1),
+    fuel_receipts: r => { future(r); if (noMigration()) return;
+      chk(!(+r.qty > 0), 'The quantity received must be more than zero.');
+      chk(!(+r.rate > 0), 'The purchase rate must be more than zero.');
+      const inv = String(r.invoice_no || '').trim().toLowerCase();
+      if (inv) chk(T.fuel_receipts.some(x => x.bunk_id === r.bunk_id && x.id !== r.id &&
+        String(x.invoice_no || '').trim().toLowerCase() === inv), 'Invoice ' + r.invoice_no + ' is already recorded.');
+      if (!r.id) { const t = T.tanks.find(x => x.id === r.tank_id);
+        if (t) chk(+r.qty > +t.capacity - Math.max(0, +t.current_stock) + 0.5, 'This tank cannot hold that much.'); }
+    }
+  };
   const AFTER_INSERT = {
     readings: r => bumpTank(r.tank_id, -sold(r)),
     fuel_receipts: r => {
@@ -119,10 +141,21 @@ export function createFakeClient(T, state) {
     /* bunks and memberships stay readable when disabled — see is_bunk_member_any */
     if (table === 'bunks') return myBunkIdsAny().includes(r.id);
     if (table === 'memberships') return myBunkIdsAny().includes(r.bunk_id);
+    /* fixes_nov.sql: the audit trail is for owners and managers only */
+    if (table === 'bunk_audit') { const ro = myRoleOn(r.bunk_id); return ro === 'owner' || ro === 'manager'; }
     return !r.bunk_id || myBunkIds().includes(r.bunk_id);
   };
+  /* trg_audit() in fixes_nov.sql, for the tables the app shows changes to */
+  const AUDITED = ['shifts','credit_customers','credit_txns','fuel_receipts','dip_readings','expenses','cash_deposits'];
+  function audit(table, op, oldRow, newRow) {
+    if (noMigration() || !AUDITED.includes(table)) return;
+    const b = (newRow || oldRow).bunk_id, u = state.users.find(x => x.id === me()) || {};
+    T.bunk_audit.push({ id: T.bunk_audit.length + 1, bunk_id: b, at: new Date().toISOString(), actor: me(),
+      actor_name: u.name || u.email || null, actor_role: myRoleOn(b) || null, table_name: table, op,
+      row_id: (newRow || oldRow).id || null, old_row: oldRow ? { ...oldRow } : null, new_row: newRow ? { ...newRow } : null });
+  }
   const myRoleOn = b => (T.memberships.find(x => x.bunk_id === b && x.user_id === me()) || {}).role;
-  const canWrite = (table, r) => {
+  const canWrite = (table, r, op = 'insert') => {
     if (!myBunkIds().includes(r.bunk_id)) return false;
     if (['products', 'tanks', 'nozzles', 'bunks'].includes(table)) {
       const role = myRoleOn(r.bunk_id);
@@ -135,8 +168,32 @@ export function createFakeClient(T, state) {
       if (role === 'owner') return true;
       return role === 'manager' && r.role !== 'owner';
     }
+    /* fixes_nov.sql section 2: an operator adds today's (and yesterday's)
+       records and changes only a shift still open; an owner or manager does
+       anything. Before that migration every member could write everything. */
+    if (noMigration()) return true;
+    const role = myRoleOn(r.bunk_id);
+    if (role === 'owner' || role === 'manager') return true;
+    const win = d => d >= shiftIso(todayIso(), -1) && d <= todayIso();
+    const shiftOpen = id => { const sh = T.shifts.find(x => x.id === id); return !!sh && !sh.closed; };
+    if (op === 'insert') {
+      if (['business_days','shifts','fuel_receipts','dip_readings','expenses','cash_deposits'].includes(table))
+        return win(r.day);
+      if (table === 'credit_txns')
+        return win(r.day) && ['sale','payment'].includes(r.kind) && (!r.shift_id || shiftOpen(r.shift_id));
+      return false;
+    }
+    if (op === 'update') return table === 'business_days' && win(r.day);
+    if (op === 'delete') {
+      if (table === 'shifts') return !r.closed && win(r.day);
+      if (table === 'credit_txns') return r.kind === 'sale' && win(r.day) && shiftOpen(r.shift_id);
+      return false;
+    }
     return true;
   };
+  /* The India date, as ist_today() gives it; the app's own today(). */
+  function todayIso() { const x = new Date(); return new Date(x.getTime() - x.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); }
+  function shiftIso(d, n) { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
 
   function embed(table, row, sel) {
     const out = { ...row };
@@ -193,9 +250,11 @@ export function createFakeClient(T, state) {
           }
         } else if (q._op === 'insert' || q._op === 'upsert') {
           const made = [];
+          const existing0 = (tb, row) => q._op === 'upsert' && q._conflict &&
+            T[tb].some(r => q._conflict.split(',').map(x => x.trim()).every(k => String(r[k]) === String(row[k])));
           for (const raw of q._rows) {
             const row = { ...raw };
-            if (!canWrite(table, row)) throw new Error('new row violates row-level security policy');
+            if (!canWrite(table, row, existing0(table, row) ? 'update' : 'insert')) throw new Error('new row violates row-level security policy for table "' + table + '"');
             let existing = null;
             if (q._op === 'upsert' && q._conflict) {
               const keys = q._conflict.split(',').map(s => s.trim());
@@ -212,6 +271,13 @@ export function createFakeClient(T, state) {
               made.push(existing);
             }
             else {
+              /* unique (bunk_id, code) on products, as schema.sql declares it —
+                 archived rows count. Without this the fake let "Add product"
+                 insert the same code twice, which the real database refuses. */
+              if (table === 'products' && T.products.some(p => p.bunk_id === row.bunk_id && p.code === row.code)) {
+                const e = new Error('duplicate key value violates unique constraint "products_bunk_id_code_key"');
+                e.code = '23505'; throw e;
+              }
               row.id = row.id || uuid();
               if (table === 'readings') row.rollover_add = row.rollover_add ?? 0;
               row.created_at = row.created_at || new Date().toISOString();
@@ -230,14 +296,16 @@ export function createFakeClient(T, state) {
               if (table === 'cash_deposits') row.deposited_at = row.deposited_at || new Date().toISOString();
               T[table].push(row);
               if (AFTER_INSERT[table]) AFTER_INSERT[table](row);
+              audit(table, 'INSERT', null, row);
               made.push(row);
             }
           }
           data = q._single ? made[0] : made;
         } else if (q._op === 'update') {
-          const hit = rowsOf(table).filter(r => visible(table, r)).filter(match).filter(r => canWrite(table, r));
+          const hit = rowsOf(table).filter(r => visible(table, r)).filter(match).filter(r => canWrite(table, r, 'update'));
           refuseMigrationColumns(table, q._patch);
           hit.forEach(r => {
+            const before = { ...r };
             const next = { ...r, ...q._patch };
             if (BEFORE_WRITE[table]) BEFORE_WRITE[table](next);
             if (table === 'readings' && AFTER_DELETE.readings) AFTER_DELETE.readings(r);
@@ -245,12 +313,14 @@ export function createFakeClient(T, state) {
             if (table === 'readings' && AFTER_INSERT.readings) AFTER_INSERT.readings(r);
             /* shifts carry an updated_at the app uses to spot a second saver */
             if (table === 'shifts' && !('updated_at' in q._patch)) r.updated_at = new Date().toISOString();
+            audit(table, 'UPDATE', before, r);
           });
           data = hit;
         } else if (q._op === 'delete') {
-          const hit = rowsOf(table).filter(r => visible(table, r)).filter(match).filter(r => canWrite(table, r));
+          const hit = rowsOf(table).filter(r => visible(table, r)).filter(match).filter(r => canWrite(table, r, 'delete'));
           hit.forEach(r => {
             if (AFTER_DELETE[table]) AFTER_DELETE[table](r);
+            audit(table, 'DELETE', r, null);
             const i = T[table].indexOf(r); if (i >= 0) T[table].splice(i, 1);
           });
           data = hit;
@@ -276,6 +346,61 @@ export function createFakeClient(T, state) {
     create_bunk: () => { throw new Error('permission denied for function create_bunk'); },
 
     /* ---- supabase/fixes.sql ---- */
+    /* fixes_nov.sql section 5: the shift and its readings in one go. Every
+       check runs before anything is written, as one transaction would. */
+    save_shift: ({ p_bunk, p_day, p_name, p_shift, p_readings, p_expected }) => {
+      if (noMigration() || globalThis.__noSaveShift) { const e = new Error(
+        'Could not find the function public.save_shift in the schema cache'); e.code = 'PGRST202'; throw e; }
+      const role = myRoleOn(p_bunk);
+      if (!role) throw new Error('You are not a member of this bunk.');
+      const mgr = role === 'owner' || role === 'manager';
+      const win = p_day >= shiftIso(todayIso(), -1) && p_day <= todayIso();
+      if (!mgr && !win) throw new Error('Operators can enter shifts for today and yesterday only. Ask the owner or a manager.');
+      const old = T.shifts.find(x => x.bunk_id === p_bunk && x.day === p_day && x.name === p_name);
+      if (p_expected && (!old || old.updated_at !== p_expected)) throw new Error(
+        'Somebody else saved this shift while you were working on it. Reopen the shift to see their entries before saving yours.');
+      if (old && old.closed && !mgr) throw new Error('This shift is closed and handed over. Only the owner or a manager can change it.');
+      const sh = p_shift || {}, closed = !!sh.closed;
+      const row = { bunk_id: p_bunk, day: p_day, name: p_name, operator: sh.operator || null, closed,
+        closed_at: closed ? (sh.closed_at || (old && old.closed_at) || new Date().toISOString()) : null,
+        cash: +sh.cash || 0, card: +sh.card || 0, upi: +sh.upi || 0, bank: +sh.bank || 0,
+        other_amount: +sh.other_amount || 0, other_cost: +sh.other_cost || 0, other_note: sh.other_note || null,
+        rates_at_close: (old && old.rates_at_close) || (closed ? sh.rates_at_close || null : null) };
+      BEFORE_WRITE.shifts(row);
+      const reads = (p_readings || []).map(r => ({ bunk_id: p_bunk, nozzle_id: r.nozzle_id, tank_id: r.tank_id || null,
+        opening_reading: +r.opening_reading || 0, closing_reading: +r.closing_reading || 0,
+        test_litres: +r.test_litres || 0, rollover_add: +r.rollover_add || 0 }));
+      reads.forEach(r => saneReading(r));
+      if (globalThis.__dropNextSave) { globalThis.__dropNextSave = false; throw new Error('Failed to fetch'); }
+      /* all checks passed: write */
+      let s = old; const before = old ? { ...old } : null;
+      if (s) Object.assign(s, row);
+      else { s = { id: uuid(), created_at: new Date().toISOString(), ...row }; T.shifts.push(s); }
+      audit('shifts', before ? 'UPDATE' : 'INSERT', before, s);
+      s.updated_at = new Date(Date.now() + Math.random()).toISOString();
+      reads.forEach(r => {
+        const ex = T.readings.find(x => x.shift_id === s.id && x.nozzle_id === r.nozzle_id);
+        if (ex) { AFTER_DELETE.readings && AFTER_DELETE.readings(ex); Object.assign(ex, r); AFTER_INSERT.readings(ex); }
+        else { const n = { id: uuid(), shift_id: s.id, created_at: new Date().toISOString(), ...r };
+               T.readings.push(n); AFTER_INSERT.readings(n); }
+      });
+      return { id: s.id, updated_at: s.updated_at };
+    },
+
+    /* fixes_nov.sql 5b */
+    set_opening_stock: ({ p_bunk, p_tank, p_qty }) => {
+      const role = myRoleOn(p_bunk);
+      if (role !== 'owner' && role !== 'manager') throw new Error('Only the owner or a manager can set opening stock.');
+      const t = T.tanks.find(x => x.id === p_tank && x.bunk_id === p_bunk);
+      if (!t) throw new Error('No such tank.');
+      if (!(+p_qty >= 0)) throw new Error('Enter the litres in the tank.');
+      if (+p_qty > +t.capacity) throw new Error('This tank holds only ' + t.capacity + ' L.');
+      if (T.readings.some(r => r.tank_id === p_tank) || T.fuel_receipts.some(r => r.tank_id === p_tank)
+          || T.dip_readings.some(r => r.tank_id === p_tank))
+        throw new Error('This tank already has sales, deliveries or dips on record. Correct its stock with a dip reading on the Stock page.');
+      t.current_stock = +p_qty; return +p_qty;
+    },
+
     /* The book figure is read on the server, so a stale browser cannot log the
        wrong gain or loss. */
     record_dip: ({ p_bunk, p_day, p_tank, p_dip }) => {
@@ -639,6 +764,7 @@ export function createClient(_url, _key, opts) {
       s = JSON.parse(sessionStorage.getItem('__fakestate') || 'null');
     } catch {}
     window.__T = t || makeDb();
+    window.__T.bunk_audit = window.__T.bunk_audit || [];
     window.__DIR = s || {};
     window.__DIR.users  = window.__DIR.users  || [];
     window.__DIR.admins = window.__DIR.admins || [];

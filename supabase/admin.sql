@@ -485,7 +485,10 @@ returns jsonb language sql stable security definer set search_path = public, aut
                            where updated_at > now() - interval '7 days'),
     'shifts_this_week',  (select count(*) from public.shifts
                            where updated_at > now() - interval '7 days'),
-    'signed_up_today',   (select count(*) from auth.users where created_at::date = current_date)
+    -- by the India date: current_date is UTC, which is wrong from midnight to 5:30 am IST
+    'signed_up_today',   (select count(*) from auth.users
+                           where (created_at at time zone 'Asia/Kolkata')::date
+                                 = (now() at time zone 'Asia/Kolkata')::date)
   ) end;
 $$;
 
@@ -1000,7 +1003,10 @@ returns jsonb language sql stable security definer set search_path = public, aut
                            where updated_at > now() - interval '7 days'),
     'shifts_this_week',  (select count(*) from public.shifts
                            where updated_at > now() - interval '7 days'),
-    'signed_up_today',   (select count(*) from auth.users where created_at::date = current_date)
+    -- by the India date: current_date is UTC, which is wrong from midnight to 5:30 am IST
+    'signed_up_today',   (select count(*) from auth.users
+                           where (created_at at time zone 'Asia/Kolkata')::date
+                                 = (now() at time zone 'Asia/Kolkata')::date)
   ) end;
 $$;
 

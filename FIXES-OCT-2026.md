@@ -711,3 +711,65 @@ restating it, so moving this number again cannot leave the test quietly
 measuring the old one.
 
 Version 1.4.4, service-worker cache `bunksoft-v11`.
+
+---
+
+## Round 10 — 26 November 2026 (v1.5.0)
+
+The senior QA review of 14 Nov (14 issues) and the developer review of 26 Nov
+(4 more) — all 18 fixed — and two features the client asked for.
+
+**Run `supabase/fixes_nov.sql` in the Supabase SQL editor, after deploying
+this build.** The app falls back to its older save until it is run; the older
+app cannot save an operator's shift once it has been.
+
+### New features
+
+- **F1. Add product works.** It inserted a placeholder with the fixed code
+  `new`, and the database allows a code once per bunk, archived products
+  included — so the first press worked and every later one failed. It now
+  opens a form (name, short name, selling and purchase rate, all required),
+  gives the product a code no other product has, and puts it on today's rate
+  board.
+- **F2. Ledger PDF.** The customer ledger has a Download PDF button beside
+  Close: an account statement with every entry, newest first like the screen,
+  and a total row. The ledger now also shows the opening balance, which lived
+  on the account and was never listed — the rows did not add up to the
+  outstanding figure.
+
+### Fixes
+
+| ID | What was wrong | Now |
+|---|---|---|
+| C-1 | An operator could reopen a closed shift and change its cash | Closed shifts are read-only to operators, on screen and in the database |
+| C-2 | An operator could edit or delete any money record | Operators add today's and yesterday's records and change only an open shift; edits and deletes are owner/manager |
+| C-3 | No record of who changed what | `bunk_audit`, filled by triggers, unchangeable; Settings → Activity log |
+| H-1 | Database took negative amounts, overfills, duplicate invoices | Refused by a trigger with a plain message |
+| H-2 | Opening cash carried the book figure, repeating a shortage | Carries the counted cash, from the calendar day before |
+| H-3 | Negative cash accepted | Refused |
+| H-4 | CSV cells could carry live Excel formulas | Such text is written behind an apostrophe |
+| D-1 | A dropped connection mid-save left a closed shift with no readings and wiped the typed ones | `save_shift()` writes both in one transaction; a failed save keeps what was typed |
+| M-1 | Entries on future dates | Refused |
+| M-2 | Any role could push credit past a limit | Owner/manager only |
+| M-3 | Slip amount not checked against litres × rate | Asked when they differ by more than a rupee |
+| M-4 | Reopening a shift lost its frozen rates | Kept through a reopen and re-close |
+| M-5 | Meter boxes too narrow on a phone; toasts off-screen | Boxes keep an eight-digit width; toasts stay on screen |
+| M-6 | No way to enter a new bunk's stock | Settings → Opening stock (`set_opening_stock()`), refused once a tank has history; sample data starts half full |
+| D-2 | A blank closing read as 0 and offered as a rollover | Blank is "not read"; closing a shift with blanks asks first |
+| D-3 | Every save reloaded up to 4,000 ledger rows | Balances only; a ledger loads when opened |
+| D-4 | Admin "signed up today" used the UTC date | The India date |
+| L-1 | Console handle on the live site | Only on a local machine, or with `debug: true` in config.js |
+
+### Proving it
+
+- `supabase/test_fixes_nov.sql` — **59 checks** on real PostgreSQL, including
+  every operator attack and invalid record from the 14 Nov report, now
+  refused, and everything an operator does every day, still allowed.
+- `test/nov-e2e.mjs` — **75 checks** in the browser, one section per item.
+- The six earlier suites, unchanged at 286; the two main ones also pass
+  against a database without `fixes_nov.sql` (the fallback path).
+- The in-memory test backend now enforces products' unique code, the role
+  rules and the sanity checks, so it can no longer pass a bug the real
+  database would refuse.
+
+Version 1.5.0, service-worker cache `bunksoft-v12`.

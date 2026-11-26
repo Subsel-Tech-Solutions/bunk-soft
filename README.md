@@ -38,11 +38,17 @@ creates the account for each bunk that buys the software, from a separate
    | [`supabase/admin.sql`](supabase/admin.sql) | The administration layer: who is an admin, and the functions that create accounts |
    | [`supabase/fixes.sql`](supabase/fixes.sql) | The October 2026 domain fixes: meter rollover, reading validation, server-side dips, frozen shift rates |
    | [`supabase/lock_signups.sql`](supabase/lock_signups.sql) | Optional but recommended — refuses any account not created by an administrator |
+   | [`supabase/fixes_nov.sql`](supabase/fixes_nov.sql) | The November 2026 fixes: what an operator may change, the audit trail, sanity checks, one-step shift save, opening stock |
 
    `fixes.sql` must be run on an existing database as well as a new one — the
    web app from this release expects the columns and functions it adds
    (`readings.rollover_add`, `shifts.rates_at_close`, `record_dip()`,
    `last_closings()`). Without it, saving a shift fails.
+
+   `fixes_nov.sql` comes last. Deploy the web app from this release **first**,
+   then run it: the app falls back to its older save while the function is
+   missing, but the older app cannot save an operator's shift once the new
+   rules are in. Run it again after any re-run of `schema.sql`.
 
 3. Create the first administrator. Run this once, with your own details:
 
@@ -360,9 +366,11 @@ supabase/
   admin.sql               the administration layer — run after schema.sql
   fixes.sql               the October 2026 domain fixes — run after admin.sql
   lock_signups.sql        optional hard lock on self sign-up
+  fixes_nov.sql           the November 2026 fixes — run last
   test_rls.sql            proves tenant isolation, triggers and roles
   test_admin.sql          proves the administration rules
   test_fixes.sql          proves the domain fixes — 20 checks
+  test_fixes_nov.sql      proves the November fixes — 59 checks
   _local_auth_stub.sql    lets the tests run on a plain Postgres
 web/
   index.html              the bunk application
@@ -407,9 +415,12 @@ psql -d bunksoft_test -f supabase/_local_auth_stub.sql
 psql -d bunksoft_test -f supabase/schema.sql
 psql -d bunksoft_test -f supabase/admin.sql
 psql -d bunksoft_test -f supabase/fixes.sql
+psql -d bunksoft_test -f supabase/lock_signups.sql
+psql -d bunksoft_test -f supabase/fixes_nov.sql
 psql -d bunksoft_test -f supabase/test_rls.sql      # tenant isolation
 psql -d bunksoft_test -f supabase/test_admin.sql    # administration rules
 psql -d bunksoft_test -f supabase/test_fixes.sql    # the domain fixes
+psql -d bunksoft_test -f supabase/test_fixes_nov.sql  # the November fixes
 ```
 
 Run `test_admin.sql` on a database where no administrator exists yet; it calls

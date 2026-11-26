@@ -266,7 +266,10 @@ input.inval:focus,select.inval:focus,textarea.inval:focus{outline:2px solid var(
 .rsign div{border-top:1px solid var(--line-2);padding-top:7px;font-size:11.5px;color:var(--ink-3);text-align:center}
 #toasts{position:fixed;left:0;right:0;bottom:0;z-index:80;pointer-events:none}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--navy);color:#fff;font-size:13px;font-weight:600;padding:11px 18px;border-radius:24px;z-index:80;box-shadow:var(--shadow-2);max-width:min(92vw,460px);pointer-events:auto}
-#toasts .toast{position:static;margin:0 auto 8px;width:fit-content}
+/* transform:none — the base .toast centres itself with translateX(-50%) for
+   its old fixed position; inside the stack that shifted it half off the left
+   edge of a phone screen (M-5). */
+#toasts .toast{position:static;transform:none;margin:0 auto 8px;width:fit-content;max-width:calc(100vw - 24px)}
 #toasts{display:flex;flex-direction:column;align-items:center;padding-bottom:calc(20px + env(safe-area-inset-bottom,0px))}
 
 /* chart */
@@ -302,6 +305,18 @@ svg.donut{display:block;width:100%;max-width:230px;margin:2px auto 0}
   .wrap{padding:0 16px 56px}
   .kpi .kv{font-size:22px}
 }
+/* M-5: on a phone the nine-column meter table squeezed every box until a
+   six-digit reading showed as "10". The boxes keep a width that fits an
+   eight-digit totalizer, and the table scrolls sideways inside its panel
+   instead of the whole page. */
+@media(max-width:700px){
+  #nozTable{min-width:760px}
+  #nozTable input{min-width:96px;font-size:15px}
+  #nozTable th,#nozTable td{white-space:nowrap}
+  #nozTable td:first-child{position:sticky;left:0;background:var(--panel);z-index:1}
+}
+/* a screen made read-only for this person: the inputs say so */
+.panel.ro input:disabled,.panel.ro select:disabled{background:var(--panel-2,#f4f6fa);color:var(--ink-2);cursor:not-allowed}
 
 /* ==========================================================================
    Sign-in, onboarding and the standalone page chrome

@@ -1,10 +1,13 @@
 -- ############################################################################
 -- #  RUN ORDER MATTERS                                                       #
 -- #                                                                          #
--- #    schema.sql  ->  admin.sql  ->  fixes.sql  ->  lock_signups.sql        #
+-- #    schema.sql -> admin.sql -> fixes.sql -> lock_signups.sql            #
+-- #               -> fixes_nov.sql                                          #
 -- #                                                                          #
 -- #  If you re-run THIS file on a database that already has the others, you  #
--- #  MUST re-run admin.sql and fixes.sql after it. This file ends with       #
+-- #  MUST re-run admin.sql, fixes.sql and fixes_nov.sql after it. It ends   #
+-- #  with the old "any member may write anything" policies, which           #
+-- #  fixes_nov.sql replaces with role-scoped ones. This file also ends with  #
 -- #  `grant execute on all functions ... to authenticated`, which hands back  #
 -- #  create_bunk() — the function admin.sql revokes so that nobody can make   #
 -- #  their own bunk outside the administration console. It fails silently.    #
