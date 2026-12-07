@@ -773,3 +773,52 @@ app cannot save an operator's shift once it has been.
   database would refuse.
 
 Version 1.5.0, service-worker cache `bunksoft-v12`.
+
+---
+
+## Round 11 — 7 December 2026 (v1.6.0)
+
+**Run `supabase/fixes_dec.sql` in the Supabase SQL editor, after deploying
+this build.** Until then Oil Sales and Add stock say which file to run, and
+everything else works as before.
+
+### Changes
+
+- **Product rates optional.** Settings → Add product asks only for the name
+  and short name. Blank rates are 0, set later on the rate board.
+- **Add stock** (Stock page, beside Dip reading). Litres put into a tank:
+  2,400 L + 1,000 L = 3,400 L. No invoice, rate or purchase is recorded, so
+  sales, margin, P&L and the purchase rate do not change. It starts from the
+  stock shown, which is never below zero, refuses an overfill, shows the sum
+  before saving, and can be removed by an owner or manager, which takes the
+  litres back out. Done by `add_tank_stock()` under a row lock.
+- **Lubricant oils.**
+  - Settings → Lubricant oils: add an oil (name, SKU, price incl. GST,
+    GST %, opening stock, reorder level), edit prices in the table, **+ Stock**,
+    remove. One click adds the client's 31-item oil sheet, prices blank.
+  - **Oil Sales** page: search, stock per oil (Out of stock when none),
+    quantity and Add to cart, a cart with + / −, checkout with customer name,
+    phone, discount and payment mode (Cash, UPI, Card, Credit), a bill with a
+    PDF download, and the day's bills with totals by mode.
+  - `record_oil_sale()` takes prices from the database, checks and takes the
+    stock in one transaction, numbers bills with no gaps, and puts a credit bill
+    on the customer's ledger as slip `OIL-<bill>`. Operators bill today and
+    yesterday and cannot exceed a credit limit; owners and managers cancel a
+    bill, which returns the stock and takes the credit off the ledger.
+  - Kept apart from fuel: oil bills do not touch tanks, shifts, the cash book or
+    the P&L, and an oil credit bill is not counted as a fuel credit slip.
+- **Layout.** Same colours and theme. Form rows put their button on the line
+  with the fields instead of a row of its own; boxes and buttons share one
+  height; panel headings share one height; numbers in tables line up on the
+  right; content is centred on wide screens; the dashboard chart no longer
+  leaves an empty block under it.
+
+### Proving it
+
+- `supabase/test_fixes_dec.sql` — **54 checks** on PostgreSQL 16.
+- `test/dec-e2e.mjs` — **73 checks** in the browser, including the operator
+  and a database without the update.
+- The earlier suites all pass; the November suite now expects the rates to be
+  optional.
+
+Version 1.6.0, service-worker cache `bunksoft-v13`.

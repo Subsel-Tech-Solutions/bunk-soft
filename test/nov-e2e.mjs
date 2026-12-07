@@ -141,12 +141,10 @@ await p.click('[data-tab="setup"]'); await wait(700);
 const before = (await S()).config.products.filter(x=>!x.archived).length;
 await p.click('[data-act="addprod"]'); await wait(400);
 ok('Add product opens a form', await shown('#np_name'));
-ok('the four boxes are marked required', (await count('.modal .req')) === 4);
+ok('name and short name are required; the rates are not (Dec 2026)', (await count('.modal .req')) === 2);
 await p.click('[data-act="saveprod"]'); await wait(400);
 ok('an empty form is refused, naming the product name', /product name/i.test(await toastText()));
 await p.fill('#np_name','Speed 97'); await p.fill('#np_short','SP97');
-await p.click('[data-act="saveprod"]'); await wait(400);
-ok('a missing selling rate is refused', /selling rate/i.test(await toastText()));
 await p.fill('#np_sell','111.50'); await p.fill('#np_buy','107.20');
 await p.click('[data-act="saveprod"]'); await wait(1200);
 ok('the first product is added', (await S()).config.products.filter(x=>!x.archived).length === before + 1,

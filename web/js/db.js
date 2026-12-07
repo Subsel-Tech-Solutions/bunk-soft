@@ -153,6 +153,21 @@ function ledgerRows(list, balance) {
   });
 }
 
+/* A credit bill from the oil counter (fixes_dec.sql) is a credit_txns sale
+   with no shift and slip "OIL-<bill>". It belongs on the customer's ledger,
+   but not in a day's fuel credit: the shift and cash figures never saw it. */
+const isOilTxn = t => !t.shift_id && /^OIL-\d+$/.test(t.slip_no || '');
+/* A table or function from fixes_dec.sql is not on this database yet. */
+const missingTable = e => {
+  const m = String((e && (e.message || e)) || '');
+  return missingFunction(e) || /relation .* does not exist/i.test(m) || /Could not find the table/i.test(m)
+    || e?.code === 'PGRST205' || e?.code === '42P01';
+};
+function decNotRun(e) {
+  if (!missingTable(e)) return;
+  throw new Error('This needs the December update. Ask your BunkSoft administrator to run supabase/fixes_dec.sql in Supabase.');
+}
+
 export function migrationReady() { return MIGRATION === true; }
 export function migrationChecked() { return MIGRATION !== null; }
 
@@ -412,7 +427,21 @@ export const repo = {
       run('deposits', sb.from('cash_deposits').select('*').eq('bunk_id', B).eq('day', date).order('deposited_at')),
       run('payments', sb.from('credit_txns').select('*').eq('bunk_id', B).eq('day', date).eq('kind', 'payment'))
     ]);
-    return this._assembleDay(date, dayRow, shifts, expenses, receipts, dips, deposits, payments);
+    const day = this._assembleDay(date, dayRow, shifts, expenses, receipts, dips, deposits, payments);
+    day.additions = await this.loadAdditions(date);
+    return day;
+  },
+  /* fixes_dec.sql: litres added to a tank without an invoice. An empty list on
+     a database that does not have the table yet. */
+  async loadAdditions(date) {
+    const { data, error } = await sb.from('stock_additions').select('*')
+      .eq('bunk_id', this.bunkId).eq('day', date).order('created_at');
+    if (error) { if (missingTable(error)) return []; fail('additions', error); }
+    return (data || []).map(a => ({
+      id: a.id, tank: a.tank_id, product: a.product_id, qty: Number(a.qty),
+      before: Math.max(0, Number(a.book_qty)), after: Number(a.book_qty) + Number(a.applied),
+      note: a.note || '', time: new Date(a.created_at).toTimeString().slice(0, 5)
+    }));
   },
 
   _assembleDay(date, dayRow, shifts, expenses, receipts, dips, deposits, payments) {
@@ -485,7 +514,7 @@ export const repo = {
        credit and threw its short/excess out. It now sits in the day's own
        list, counted in the day's totals and shown as unassigned. */
     day.unassignedCredit = [];
-    (rows || []).forEach(t => {
+    (rows || []).filter(t => !isOilTxn(t)).forEach(t => {
       const slip = {
         id: t.id, cust: t.customer_id, product: t.product_id, qty: t.qty ? Number(t.qty) : 0,
         amount: Number(t.amount), vehicle: t.vehicle || '', slip: t.slip_no || ''
@@ -543,7 +572,7 @@ export const repo = {
       const day = this._assembleDay(date, dayRowBy[date], gS[date], gE[date],
         gR[date], gD[date], gDep[date], payments);
       const byShift = {}; Object.values(day.shifts).forEach(s => { if (s.id) byShift[s.id] = s; });
-      (gT[date] || []).filter(t => t.kind === 'sale').forEach(t => {
+      (gT[date] || []).filter(t => t.kind === 'sale' && !isOilTxn(t)).forEach(t => {
         const slip = {
           id: t.id, cust: t.customer_id, product: t.product_id, qty: t.qty ? Number(t.qty) : 0,
           amount: Number(t.amount), vehicle: t.vehicle || '', slip: t.slip_no || ''
@@ -741,6 +770,77 @@ export const repo = {
     return { id: made.id, book, dip: Number(d.dip), variation: Number(d.dip) - book };
   },
   deleteDip(id) { return runOne('deleteDip', sb.from('dip_readings').delete().eq('id', id).select('id')); },
+
+  /* fixes_dec.sql: put litres into a tank. Book stock goes up by exactly that
+     much from the figure shown (never below zero); nothing else changes. */
+  async addStock(date, a) {
+    const { data, error } = await sb.rpc('add_tank_stock', {
+      p_bunk: this.bunkId, p_day: date, p_tank: a.tank, p_qty: a.qty, p_note: a.note || null });
+    if (error) { decNotRun(error); fail('addStock', error); }
+    return { id: data.id, before: Number(data.before), added: Number(data.added), after: Number(data.after) };
+  },
+  deleteAddition(id) {
+    return runOne('deleteAddition', sb.from('stock_additions').delete().eq('id', id).select('id'));
+  },
+
+  /* ------------------------------------------------ lubricant oils ------ */
+  /* null when the December update is not on this database */
+  async loadOils() {
+    const { data, error } = await sb.from('oil_products').select('*')
+      .eq('bunk_id', this.bunkId).eq('archived', false).order('sort_order').order('name');
+    if (error) { if (missingTable(error)) return null; fail('oils', error); }
+    return (data || []).map(o => ({
+      id: o.id, name: o.name, sku: o.sku || 'OIL', price: Number(o.price), gst: Number(o.gst),
+      stock: Number(o.stock), min: Number(o.min_level), sort: o.sort_order
+    }));
+  },
+  async saveOil(o) {
+    const row = { name: o.name, sku: o.sku || 'OIL', price: o.price || 0, gst: o.gst ?? 18,
+                  min_level: o.min || 0, sort_order: o.sort || 0 };
+    if (o.id) {
+      const { error } = await sb.from('oil_products').update(row).eq('id', o.id);
+      if (error) { decNotRun(error); fail('saveOil', error); }
+      return { id: o.id };
+    }
+    const { data, error } = await sb.from('oil_products').insert({ ...row, bunk_id: this.bunkId }).select('id').single();
+    if (error) {
+      decNotRun(error);
+      if (/duplicate key/i.test(error.message || '')) throw new Error(o.name + ' is already on the list.');
+      fail('addOil', error);
+    }
+    return data;
+  },
+  async archiveOil(id) {
+    const { error } = await sb.from('oil_products').update({ archived: true }).eq('id', id);
+    if (error) { decNotRun(error); fail('archiveOil', error); }
+  },
+  async addOilStock(id, qty, date) {
+    const { data, error } = await sb.rpc('add_oil_stock', { p_bunk: this.bunkId, p_oil: id, p_qty: qty, p_day: date || null, p_note: null });
+    if (error) { decNotRun(error); fail('addOilStock', error); }
+    return Number(data);
+  },
+  /* One bill: {customer_name, phone, mode, customer_id, discount, items:[{oil_id, qty}]}.
+     Prices and stock are checked by the database. */
+  async recordOilSale(date, sale) {
+    const { data, error } = await sb.rpc('record_oil_sale', { p_bunk: this.bunkId, p_day: date, p_sale: sale });
+    if (error) { decNotRun(error); fail('oilSale', error); }
+    return data;
+  },
+  async loadOilSales(date) {
+    const { data, error } = await sb.from('oil_sales').select('*')
+      .eq('bunk_id', this.bunkId).eq('day', date).order('bill_no', { ascending: false });
+    if (error) { if (missingTable(error)) return []; fail('oilSales', error); }
+    return (data || []).map(s => ({
+      id: s.id, bill: s.bill_no, day: s.day, name: s.customer_name || '', phone: s.phone || '', mode: s.mode,
+      cust: s.customer_id, items: s.items || [], total: Number(s.total), discount: Number(s.discount),
+      grand: Number(s.grand_total), voided: !!s.voided,
+      time: new Date(s.created_at).toTimeString().slice(0, 5)
+    }));
+  },
+  async voidOilSale(id) {
+    const { error } = await sb.rpc('void_oil_sale', { p_bunk: this.bunkId, p_sale: id });
+    if (error) { decNotRun(error); fail('voidOilSale', error); }
+  },
 
   addDeposit(date, d) {
     return run('addDeposit', sb.from('cash_deposits').insert({

@@ -2,7 +2,7 @@
 -- #  RUN ORDER MATTERS                                                       #
 -- #                                                                          #
 -- #    schema.sql -> admin.sql -> fixes.sql -> lock_signups.sql            #
--- #               -> fixes_nov.sql                                          #
+-- #               -> fixes_nov.sql -> fixes_dec.sql                         #
 -- #                                                                          #
 -- #  If you re-run THIS file on a database that already has the others, you  #
 -- #  MUST re-run admin.sql, fixes.sql and fixes_nov.sql after it. It ends   #

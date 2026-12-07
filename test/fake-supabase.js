@@ -102,6 +102,11 @@ export function createFakeClient(T, state) {
     },
     readings: r => bumpTank(r.tank_id, +sold(r)),
     fuel_receipts: r => bumpTank(r.tank_id, -r.qty),
+    /* trg_addition_undo() in fixes_dec.sql */
+    stock_additions: r => {
+      if (T.dip_readings.some(d => d.tank_id === r.tank_id && String(d.taken_at) > String(r.created_at))) return;
+      bumpTank(r.tank_id, -(+r.applied));
+    },
     shifts: s => T.readings.filter(r => r.shift_id === s.id).forEach(r => {
       bumpTank(r.tank_id, +sold(r));
       T.readings.splice(T.readings.indexOf(r), 1);
@@ -146,7 +151,7 @@ export function createFakeClient(T, state) {
     return !r.bunk_id || myBunkIds().includes(r.bunk_id);
   };
   /* trg_audit() in fixes_nov.sql, for the tables the app shows changes to */
-  const AUDITED = ['shifts','credit_customers','credit_txns','fuel_receipts','dip_readings','expenses','cash_deposits'];
+  const AUDITED = ['stock_additions','oil_products','oil_sales','shifts','credit_customers','credit_txns','fuel_receipts','dip_readings','expenses','cash_deposits'];
   function audit(table, op, oldRow, newRow) {
     if (noMigration() || !AUDITED.includes(table)) return;
     const b = (newRow || oldRow).bunk_id, u = state.users.find(x => x.id === me()) || {};
@@ -155,8 +160,23 @@ export function createFakeClient(T, state) {
       row_id: (newRow || oldRow).id || null, old_row: oldRow ? { ...oldRow } : null, new_row: newRow ? { ...newRow } : null });
   }
   const myRoleOn = b => (T.memberships.find(x => x.bunk_id === b && x.user_id === me()) || {}).role;
+  /* fixes_dec.sql: set sessionStorage.__nodec, or globalThis.__noDec, for a
+     database where it was never run — its tables and functions are absent. */
+  const noDec = () => { try { return !!globalThis.__noDec || !!sessionStorage.getItem('__nodec'); } catch { return !!globalThis.__noDec; } };
+  const DEC_TABLES = ['stock_additions','oil_products','oil_moves','oil_sales'];
+  const decMissing = what => { const e = new Error(`Could not find the table 'public.${what}' in the schema cache`); e.code = 'PGRST205'; throw e; };
+  const decFnMissing = what => { const e = new Error(`Could not find the function public.${what} in the schema cache`); e.code = 'PGRST202'; throw e; };
+  const isMgr = b => ['owner','manager'].includes(myRoleOn(b));
   const canWrite = (table, r, op = 'insert') => {
     if (!myBunkIds().includes(r.bunk_id)) return false;
+    /* fixes_dec.sql: oils are edited by an owner or manager; stock additions
+       and bills are written only by their functions; an addition is deleted
+       by an owner or manager. */
+    if (table === 'oil_products') {
+      return op !== 'delete' && isMgr(r.bunk_id);
+    }
+    if (table === 'stock_additions') return op === 'delete' && isMgr(r.bunk_id);
+    if (table === 'oil_sales' || table === 'oil_moves') return false;
     if (['products', 'tanks', 'nozzles', 'bunks'].includes(table)) {
       const role = myRoleOn(r.bunk_id);
       return role === 'owner' || role === 'manager';
@@ -235,6 +255,24 @@ export function createFakeClient(T, state) {
     async function exec() {
       try {
         let data = null;
+        if (DEC_TABLES.includes(table) && noDec()) decMissing(table);
+        if (table === 'oil_products' && q._op === 'update' && q._patch && 'stock' in q._patch)
+          throw new Error('permission denied for table oil_products');
+        if (table === 'oil_products' && (q._op === 'insert' || q._op === 'update')) {
+          const rows = q._op === 'insert' ? q._rows : [q._patch];
+          rows.forEach(x => {
+            if (x.name !== undefined && !String(x.name).trim()) throw new Error('new row violates check constraint "oil_products_name_check"');
+            if (x.price !== undefined && +x.price < 0) throw new Error('new row violates check constraint "oil_products_price_check"');
+          });
+          if (q._op === 'insert') q._rows.forEach(x => {
+            /* the column grant leaves stock out: only add_oil_stock() moves it */
+            if ('stock' in x) throw new Error('permission denied for table oil_products');
+            if (T.oil_products.some(o => o.bunk_id === x.bunk_id && !o.archived &&
+                o.name.trim().toLowerCase() === String(x.name).trim().toLowerCase())) {
+              const e = new Error('duplicate key value violates unique constraint "oil_products_name_uq"'); e.code = '23505'; throw e; }
+            x.stock = 0; x.sku = x.sku || 'OIL'; x.gst = x.gst ?? 18; x.min_level = x.min_level ?? 0; x.sort_order = x.sort_order ?? 0; x.archived = false;
+          });
+        }
         if (!q._op) {
           data = rowsOf(table).filter(r => visible(table, r)).filter(match)
             .map(r => embed(table, r, q._sel));
@@ -333,7 +371,89 @@ export function createFakeClient(T, state) {
     return api;
   }
 
+  /* ---- fixes_dec.sql ---- */
+  const inWin = (b, d) => isMgr(b) || (myBunkIds().includes(b) && d >= shiftIso(todayIso(), -1) && d <= todayIso());
+  const chkD = (bad, msg) => { if (bad) { const e = new Error(msg); e.code = '23514'; throw e; } };
+  const decRpcs = {
+    add_tank_stock: ({ p_bunk, p_day, p_tank, p_qty, p_note }) => {
+      if (noDec()) decFnMissing('add_tank_stock');
+      if (!inWin(p_bunk, p_day)) throw new Error('You do not have permission to add stock on this date.');
+      chkD(p_day > todayIso(), 'Entries cannot be dated in the future.');
+      chkD(!(+p_qty > 0), 'Enter the litres to add.');
+      const t = T.tanks.find(x => x.id === p_tank && x.bunk_id === p_bunk); if (!t) throw new Error('No such tank.');
+      const was = +t.current_stock, v = Math.max(was, 0) + +p_qty;
+      chkD(+t.capacity > 0 && v > +t.capacity + 0.5, t.name + ' holds ' + t.capacity + ' L. It has ' + Math.max(was,0) + ' L, so at most ' + (t.capacity - Math.max(was,0)) + ' L more can go in.');
+      const row = { id: uuid(), bunk_id: p_bunk, day: p_day, tank_id: p_tank, product_id: t.product_id, qty: +p_qty,
+        book_qty: was, applied: v - was, note: (p_note || '').trim() || null, created_by: me(), created_at: new Date().toISOString() };
+      T.stock_additions.push(row); t.current_stock = v; audit('stock_additions', 'INSERT', null, row);
+      return { id: row.id, before: Math.max(was, 0), added: +p_qty, after: v };
+    },
+    add_oil_stock: ({ p_bunk, p_oil, p_qty, p_day }) => {
+      if (noDec()) decFnMissing('add_oil_stock');
+      if (!isMgr(p_bunk)) throw new Error('Only the owner or a manager can add oil stock.');
+      chkD(!(+p_qty > 0) || +p_qty !== Math.trunc(+p_qty), 'Enter a whole number of pieces to add.');
+      const o = T.oil_products.find(x => x.id === p_oil && x.bunk_id === p_bunk && !x.archived); if (!o) throw new Error('No such oil.');
+      o.stock = +o.stock + +p_qty;
+      T.oil_moves.push({ id: uuid(), bunk_id: p_bunk, oil_id: p_oil, day: p_day || todayIso(), kind: 'stock', qty: +p_qty });
+      return o.stock;
+    },
+    record_oil_sale: ({ p_bunk, p_day, p_sale }) => {
+      if (noDec()) decFnMissing('record_oil_sale');
+      if (!inWin(p_bunk, p_day)) throw new Error('You do not have permission to bill on this date.');
+      chkD(p_day > todayIso(), 'Entries cannot be dated in the future.');
+      const mode = p_sale.mode || 'Cash';
+      chkD(!['Cash','UPI','Card','Credit'].includes(mode), 'Choose how the customer paid.');
+      chkD(!Array.isArray(p_sale.items) || !p_sale.items.length, 'The cart is empty.');
+      const agg = {}; p_sale.items.forEach(i => agg[i.oil_id] = (agg[i.oil_id] || 0) + +i.qty);
+      const items = []; let total = 0;
+      for (const [id, q] of Object.entries(agg).sort()) {
+        chkD(!(q > 0) || q !== Math.trunc(q), 'Quantities must be whole numbers above zero.');
+        const o = T.oil_products.find(x => x.id === id && x.bunk_id === p_bunk && !x.archived);
+        if (!o) throw new Error('An item in the cart is no longer sold.');
+        chkD(!(+o.price > 0), o.name + ' has no price yet. Set it under Settings → Lubricant oils.');
+        chkD(q > +o.stock, 'Only ' + Math.max(0, +o.stock) + ' of ' + o.name + ' in stock.');
+        const amount = Math.round(q * +o.price * 100) / 100;
+        items.push({ oil_id: o.id, name: o.name, sku: o.sku, qty: q, price: +o.price, gst: +o.gst, amount }); total += amount;
+      }
+      const disc = +(p_sale.discount || 0);
+      chkD(disc < 0 || disc > total, 'The discount must be between 0 and the bill total.');
+      const grand = Math.round((total - disc) * 100) / 100;
+      let cust = null, name = (p_sale.customer_name || '').trim() || null, txn = null;
+      if (mode === 'Credit') {
+        chkD(!p_sale.customer_id, 'Choose the credit customer.');
+        const c = rowsOf('customer_balances').find(x => x.customer_id === p_sale.customer_id && x.bunk_id === p_bunk && !x.archived);
+        if (!c) throw new Error('No such credit customer.');
+        chkD(!(grand > 0), 'A credit bill must be for more than zero.');
+        chkD(+c.credit_limit > 0 && +c.balance + grand > +c.credit_limit && !isMgr(p_bunk), c.name + ' would go over the credit limit. Ask the owner or a manager.');
+        cust = c.customer_id; name = name || c.name;
+      }
+      const bill = T.oil_sales.filter(x => x.bunk_id === p_bunk).reduce((a, x) => Math.max(a, x.bill_no), 0) + 1;
+      if (cust) {
+        txn = { id: uuid(), bunk_id: p_bunk, customer_id: cust, day: p_day, kind: 'sale', amount: grand, slip_no: 'OIL-' + bill,
+          note: items.map(i => i.qty + ' × ' + i.name).join(', '), shift_id: null, created_at: new Date().toISOString() };
+        T.credit_txns.push(txn); audit('credit_txns', 'INSERT', null, txn);
+      }
+      const sale = { id: uuid(), bunk_id: p_bunk, day: p_day, bill_no: bill, customer_name: name, phone: (p_sale.phone || '').trim() || null,
+        mode, customer_id: cust, credit_txn_id: txn && txn.id, items, total, discount: disc, grand_total: grand, voided: false,
+        created_by: me(), created_at: new Date().toISOString() };
+      T.oil_sales.push(sale); audit('oil_sales', 'INSERT', null, sale);
+      items.forEach(i => { const o = T.oil_products.find(x => x.id === i.oil_id); o.stock = +o.stock - i.qty;
+        T.oil_moves.push({ id: uuid(), bunk_id: p_bunk, oil_id: i.oil_id, day: p_day, kind: 'sale', qty: -i.qty, sale_id: sale.id }); });
+      return { id: sale.id, bill_no: bill, total, discount: disc, grand_total: grand };
+    },
+    void_oil_sale: ({ p_bunk, p_sale }) => {
+      if (noDec()) decFnMissing('void_oil_sale');
+      if (!isMgr(p_bunk)) throw new Error('Only the owner or a manager can cancel a bill.');
+      const x = T.oil_sales.find(s => s.id === p_sale && s.bunk_id === p_bunk); if (!x) throw new Error('No such bill.');
+      if (x.voided) return null;
+      x.items.forEach(i => { const o = T.oil_products.find(z => z.id === i.oil_id); if (o) o.stock = +o.stock + +i.qty; });
+      if (x.credit_txn_id) { const k = T.credit_txns.findIndex(t => t.id === x.credit_txn_id); if (k >= 0) T.credit_txns.splice(k, 1); }
+      const before = { ...x }; x.voided = true; audit('oil_sales', 'UPDATE', before, x);
+      return null;
+    }
+  };
   const rpcs = {
+    ...decRpcs,
     my_bunks: () => T.memberships.filter(m => m.user_id === me())
       .map(m => {
         const b = T.bunks.find(x => x.id === m.bunk_id);
@@ -765,6 +885,7 @@ export function createClient(_url, _key, opts) {
     } catch {}
     window.__T = t || makeDb();
     window.__T.bunk_audit = window.__T.bunk_audit || [];
+    ['stock_additions','oil_products','oil_moves','oil_sales'].forEach(k => window.__T[k] = window.__T[k] || []);
     window.__DIR = s || {};
     window.__DIR.users  = window.__DIR.users  || [];
     window.__DIR.admins = window.__DIR.admins || [];

@@ -39,6 +39,7 @@ creates the account for each bunk that buys the software, from a separate
    | [`supabase/fixes.sql`](supabase/fixes.sql) | The October 2026 domain fixes: meter rollover, reading validation, server-side dips, frozen shift rates |
    | [`supabase/lock_signups.sql`](supabase/lock_signups.sql) | Optional but recommended — refuses any account not created by an administrator |
    | [`supabase/fixes_nov.sql`](supabase/fixes_nov.sql) | The November 2026 fixes: what an operator may change, the audit trail, sanity checks, one-step shift save, opening stock |
+   | [`supabase/fixes_dec.sql`](supabase/fixes_dec.sql) | The December 2026 additions: Add stock, and lubricant oil products, stock and bills |
 
    `fixes.sql` must be run on an existing database as well as a new one — the
    web app from this release expects the columns and functions it adds
@@ -49,6 +50,10 @@ creates the account for each bunk that buys the software, from a separate
    then run it: the app falls back to its older save while the function is
    missing, but the older app cannot save an operator's shift once the new
    rules are in. Run it again after any re-run of `schema.sql`.
+
+   `fixes_dec.sql` comes after it, the same way: deploy first, then run. Until
+   it is run, Oil Sales and Add stock say which file to run; everything else
+   works as before.
 
 3. Create the first administrator. Run this once, with your own details:
 
@@ -366,11 +371,13 @@ supabase/
   admin.sql               the administration layer — run after schema.sql
   fixes.sql               the October 2026 domain fixes — run after admin.sql
   lock_signups.sql        optional hard lock on self sign-up
-  fixes_nov.sql           the November 2026 fixes — run last
+  fixes_nov.sql           the November 2026 fixes
+  fixes_dec.sql           Add stock and lubricant oils — run last
   test_rls.sql            proves tenant isolation, triggers and roles
   test_admin.sql          proves the administration rules
   test_fixes.sql          proves the domain fixes — 20 checks
   test_fixes_nov.sql      proves the November fixes — 59 checks
+  test_fixes_dec.sql      proves Add stock and oil sales — 54 checks
   _local_auth_stub.sql    lets the tests run on a plain Postgres
 web/
   index.html              the bunk application
@@ -417,10 +424,12 @@ psql -d bunksoft_test -f supabase/admin.sql
 psql -d bunksoft_test -f supabase/fixes.sql
 psql -d bunksoft_test -f supabase/lock_signups.sql
 psql -d bunksoft_test -f supabase/fixes_nov.sql
+psql -d bunksoft_test -f supabase/fixes_dec.sql
 psql -d bunksoft_test -f supabase/test_rls.sql      # tenant isolation
 psql -d bunksoft_test -f supabase/test_admin.sql    # administration rules
 psql -d bunksoft_test -f supabase/test_fixes.sql    # the domain fixes
 psql -d bunksoft_test -f supabase/test_fixes_nov.sql  # the November fixes
+psql -d bunksoft_test -f supabase/test_fixes_dec.sql  # Add stock, oil sales
 ```
 
 Run `test_admin.sql` on a database where no administrator exists yet; it calls
