@@ -448,3 +448,10 @@ input.search{width:230px;max-width:100%;height:34px}
 /* A chart beside a taller card: centre it in the space rather than leave a
    block of empty card under it; its legend stays at the bottom. */
 .grid>.panel>.chartwrap{flex:1;display:flex;flex-direction:column;justify-content:center;padding:8px 0}
+
+/* purchase invoice head: number, then the three totals */
+.invhead{display:flex;gap:18px;align-items:center;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2)}
+.invno{font-family:var(--fm);font-weight:600;font-size:16px;color:var(--accent)}
+.invsum{display:flex;gap:22px;margin-left:auto}
+.invsum span{display:block;font-size:11px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.06em}
+.invsum b{font-size:15px}

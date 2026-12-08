@@ -822,3 +822,20 @@ everything else works as before.
   optional.
 
 Version 1.6.0, service-worker cache `bunksoft-v13`.
+
+### 7 December, later (v1.6.1) — oil purchase invoices
+
+**Run `supabase/fixes_dec.sql` again** after deploying; it is safe to re-run
+and adds what this needs.
+
+- Settings → Lubricant oils has **Oils** and **Invoices** tabs. Everything
+  bought on a date is one purchase invoice, numbered by the date
+  (`PUR-20261207`); the next day starts a new one. Lines are added on the
+  Invoices tab (oil, pieces, rate, supplier bill no.) or with **+ Stock**, which
+  now asks for the purchase rate. Each invoice downloads as a PDF; earlier
+  invoices from the last 60 days are listed with View and PDF.
+- An oil's opening stock (from Add oil) is not a purchase and stays off the
+  invoices. A mistaken line can be taken off by an owner or manager, which also
+  takes the pieces out of stock — refused once they have been sold.
+- `add_oil_stock()` now takes the rate and supplier bill; `remove_oil_stock()`
+  is new. 63 SQL checks, 88 browser checks.

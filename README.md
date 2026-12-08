@@ -377,7 +377,7 @@ supabase/
   test_admin.sql          proves the administration rules
   test_fixes.sql          proves the domain fixes — 20 checks
   test_fixes_nov.sql      proves the November fixes — 59 checks
-  test_fixes_dec.sql      proves Add stock and oil sales — 54 checks
+  test_fixes_dec.sql      proves Add stock, oil sales and purchase invoices — 63 checks
   _local_auth_stub.sql    lets the tests run on a plain Postgres
 web/
   index.html              the bunk application

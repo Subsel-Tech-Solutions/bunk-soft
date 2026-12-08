@@ -127,17 +127,36 @@ select pg_temp.refused('nobody types a stock figure in',
   format('insert into public.oil_products(bunk_id,name,price,stock) values (%L,%L,10,500)', :'a', 'Grease'));
 select pg_temp.refused('nor edits it',
   format('update public.oil_products set stock=999 where id=%L', :'o1'));
-select public.add_oil_stock(:'a', :'o1', 38);
-select public.add_oil_stock(:'a', :'o2', 18);
+select public.add_oil_stock(:'a', :'o1', 30, :'today', 'SUP/1', 250);
+select public.add_oil_stock(:'a', :'o1', 8, :'today', 'SUP/2', 255);
+select public.add_oil_stock(:'a', :'o2', 18, null, null, null, true);
 select pg_temp.chk('manager adds 38 and 18 pieces',
   (select stock from public.oil_products where id=:'o1') = 38 and (select stock from public.oil_products where id=:'o2') = 18);
-select pg_temp.refused('half a piece refused', format('select public.add_oil_stock(%L,%L,1.5)', :'a', :'o1'));
+select pg_temp.refused('half a piece refused', format('select public.add_oil_stock(%L,%L,1.5,null,null,10)', :'a', :'o1'));
+select pg_temp.refused('a purchase without a rate refused', format('select public.add_oil_stock(%L,%L,5)', :'a', :'o1'));
+select pg_temp.refused('a negative rate refused', format('select public.add_oil_stock(%L,%L,5,null,null,-1)', :'a', :'o1'));
+select pg_temp.chk('today''s purchase invoice: two lines, 30 × 250 + 8 × 255 = 9,540',
+  (select count(*) from public.oil_moves where bunk_id=:'a' and day=:'today' and kind='stock') = 2
+  and (select sum(qty*rate) from public.oil_moves where bunk_id=:'a' and day=:'today' and kind='stock') = 9540);
+select pg_temp.chk('the opening stock is not on the invoice',
+  not exists (select 1 from public.oil_moves where oil_id=:'o2' and kind='stock'));
+select pg_temp.chk('the oil remembers its last purchase rate', (select buy_rate from public.oil_products where id=:'o1') = 255);
+select public.add_oil_stock(:'a', :'o2', 4, :'past', 'SUP/0', 200);
+select pg_temp.chk('an earlier day''s purchase is its own invoice',
+  (select count(*) from public.oil_moves where bunk_id=:'a' and day=:'past' and kind='stock') = 1);
+select id as mv from public.oil_moves where oil_id=:'o2' and day=:'past' \gset
+select public.remove_oil_stock(:'a', :'mv');
+select pg_temp.chk('a mistaken line comes off the invoice and out of stock',
+  (select stock from public.oil_products where id=:'o2') = 18
+  and not exists (select 1 from public.oil_moves where id=:'mv'));
 set request.jwt.claim.sub = 'd3333333-3333-3333-3333-333333333333';
 select pg_temp.refused('operator cannot add an oil',
   format('insert into public.oil_products(bunk_id,name,price) values (%L,%L,10)', :'a', 'Grease'));
 select pg_temp.changes('nor change a price',
   format('update public.oil_products set price=1 where id=%L', :'o1'), 0);
-select pg_temp.refused('nor add stock', format('select public.add_oil_stock(%L,%L,5)', :'a', :'o1'));
+select pg_temp.refused('nor add stock', format('select public.add_oil_stock(%L,%L,5,null,null,10)', :'a', :'o1'));
+select id as mv1 from public.oil_moves where oil_id=:'o1' and ref='SUP/1' \gset
+select pg_temp.refused('nor take a line off an invoice', format('select public.remove_oil_stock(%L,%L)', :'a', :'mv1'));
 select pg_temp.chk('but sees the list', (select count(*) from public.oil_products where bunk_id=:'a') = 3);
 
 \set QUIET off
@@ -223,9 +242,14 @@ select pg_temp.chk('another bunk sees no bills', (select count(*) from public.oi
 select pg_temp.refused('nor can bill on this one',
   format('select public.record_oil_sale(%L,%L,%L)', :'a', :'today',
     jsonb_build_object('mode','Cash','items',jsonb_build_array(jsonb_build_object('oil_id',:'o1','qty',1)))));
+set request.jwt.claim.sub = 'd1111111-1111-1111-1111-111111111111';
+select id as mv2 from public.oil_moves where oil_id=:'o2' and kind='opening' \gset
+select pg_temp.refused('a purchase line whose pieces were sold cannot come off',
+  format('select public.remove_oil_stock(%L,%L)', :'a', :'mv2'));
 reset role;
 select pg_temp.chk('a sale does not fill the audit trail with stock changes',
-  not exists (select 1 from public.bunk_audit where table_name='oil_products' and op='UPDATE'));
+  not exists (select 1 from public.bunk_audit where table_name='oil_products' and op='UPDATE'
+               and old_row->>'buy_rate' is not distinct from new_row->>'buy_rate'));
 
 \set QUIET off
 \echo

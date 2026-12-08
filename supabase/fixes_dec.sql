@@ -8,6 +8,7 @@
 -- #                                                                          #
 -- #  1. Add stock: litres put into a tank without a tanker invoice            #
 -- #  2. Lubricant oils: products, stock, sales with bills, credit sales       #
+-- #  3. Oil purchase invoices: one per day (added 7 Dec — run this again)    #
 -- ############################################################################
 
 -- ============================================================================
@@ -133,6 +134,19 @@ create table if not exists public.oil_moves (
 );
 create index if not exists oil_moves_bunk_day_idx on public.oil_moves(bunk_id, day);
 
+-- Purchase invoices (7 Dec): every oil bought on a day is one invoice for that
+-- day. Each stock-in carries what it cost and the supplier's bill number; an
+-- oil's opening stock is kept apart, because it was not bought that day.
+alter table public.oil_moves add column if not exists rate numeric(10,2);
+alter table public.oil_moves add column if not exists ref  text;
+alter table public.oil_moves drop constraint if exists oil_moves_rate_check;
+alter table public.oil_moves add constraint oil_moves_rate_check check (rate is null or rate >= 0);
+alter table public.oil_moves drop constraint if exists oil_moves_kind_check;
+alter table public.oil_moves add constraint oil_moves_kind_check
+  check (kind in ('stock','opening','sale','void'));
+alter table public.oil_products add column if not exists buy_rate numeric(10,2) not null default 0;
+create index if not exists oil_moves_purchase_idx on public.oil_moves(bunk_id, day) where kind = 'stock';
+
 create table if not exists public.oil_sales (
   id            uuid primary key default gen_random_uuid(),
   bunk_id       uuid not null references public.bunks(id) on delete cascade,
@@ -176,9 +190,12 @@ grant select on public.oil_products, public.oil_moves, public.oil_sales to authe
 grant insert (bunk_id, name, sku, price, gst, min_level, sort_order) on public.oil_products to authenticated;
 grant update (name, sku, price, gst, min_level, sort_order, archived) on public.oil_products to authenticated;
 
--- Stock in: opening stock, a delivery, or a count that found more.
+-- Stock in. A purchase (the default) needs its rate and lands on that day's
+-- purchase invoice; p_opening marks an oil's first stock, which needs none.
+drop function if exists public.add_oil_stock(uuid, uuid, numeric, date, text);
 create or replace function public.add_oil_stock(
-  p_bunk uuid, p_oil uuid, p_qty numeric, p_day date default null, p_note text default null
+  p_bunk uuid, p_oil uuid, p_qty numeric, p_day date default null, p_note text default null,
+  p_rate numeric default null, p_opening boolean default false
 ) returns numeric
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare v_day date := coalesce(p_day, public.ist_today()); v_stock numeric;
@@ -192,13 +209,48 @@ begin
   if v_day > public.ist_today() then
     raise exception 'Entries cannot be dated in the future.' using errcode = 'check_violation';
   end if;
-  update public.oil_products set stock = stock + p_qty
+  if p_rate is not null and p_rate < 0 then
+    raise exception 'The purchase rate cannot be negative.' using errcode = 'check_violation';
+  end if;
+  if not coalesce(p_opening, false) and (p_rate is null or p_rate <= 0) then
+    raise exception 'Enter the purchase rate — it goes on the day''s purchase invoice.' using errcode = 'check_violation';
+  end if;
+  update public.oil_products
+     set stock = stock + p_qty,
+         buy_rate = case when coalesce(p_rate, 0) > 0 then p_rate else buy_rate end
    where id = p_oil and bunk_id = p_bunk and not archived
   returning stock into v_stock;
   if not found then raise exception 'No such oil.'; end if;
-  insert into public.oil_moves(bunk_id, oil_id, day, kind, qty, note)
-  values (p_bunk, p_oil, v_day, 'stock', p_qty, nullif(trim(coalesce(p_note, '')), ''));
+  insert into public.oil_moves(bunk_id, oil_id, day, kind, qty, rate, ref)
+  values (p_bunk, p_oil, v_day, case when coalesce(p_opening, false) then 'opening' else 'stock' end,
+          p_qty, nullif(p_rate, 0), nullif(trim(coalesce(p_note, '')), ''));
   return v_stock;
+end $$;
+
+-- Take a mistaken line off a purchase invoice. Refused if the pieces have
+-- already been sold: stock never goes below zero.
+create or replace function public.remove_oil_stock(p_bunk uuid, p_move uuid)
+returns numeric
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare m record; o record;
+begin
+  if not public.is_bunk_manager(p_bunk) then
+    raise exception 'Only the owner or a manager can change a purchase invoice.' using errcode = 'insufficient_privilege';
+  end if;
+  select * into m from public.oil_moves where id = p_move and bunk_id = p_bunk and kind in ('stock','opening') for update;
+  if not found then raise exception 'No such purchase line.'; end if;
+  select * into o from public.oil_products where id = m.oil_id for update;
+  if o.stock < m.qty then
+    raise exception 'Only % of % are in stock now — the rest were sold. It cannot come off the invoice.',
+      round(greatest(o.stock, 0)), o.name using errcode = 'check_violation';
+  end if;
+  update public.oil_products set stock = stock - m.qty where id = m.oil_id;
+  delete from public.oil_moves where id = m.id;
+  insert into public.bunk_audit(bunk_id, actor, actor_name, actor_role, table_name, op, row_id, old_row, new_row)
+  values (p_bunk, auth.uid(), (select p.full_name from public.profiles p where p.id = auth.uid()),
+          public.bunk_role(p_bunk)::text, 'oil_moves', 'DELETE', m.id,
+          to_jsonb(m) || jsonb_build_object('name', o.name), null);
+  return o.stock - m.qty;
 end $$;
 
 -- One bill. Prices come from the database, not the browser, and every line's
@@ -369,12 +421,14 @@ end $$;
 --  4. Grants
 -- ============================================================================
 revoke all on function public.add_tank_stock(uuid, date, uuid, numeric, text)   from public, anon;
-revoke all on function public.add_oil_stock(uuid, uuid, numeric, date, text)    from public, anon;
+revoke all on function public.add_oil_stock(uuid, uuid, numeric, date, text, numeric, boolean) from public, anon;
+revoke all on function public.remove_oil_stock(uuid, uuid)                     from public, anon;
 revoke all on function public.record_oil_sale(uuid, date, jsonb)               from public, anon;
 revoke all on function public.void_oil_sale(uuid, uuid)                        from public, anon;
 revoke all on function public.trg_addition_undo()                              from public, anon, authenticated;
 grant execute on function public.add_tank_stock(uuid, date, uuid, numeric, text) to authenticated;
-grant execute on function public.add_oil_stock(uuid, uuid, numeric, date, text)  to authenticated;
+grant execute on function public.add_oil_stock(uuid, uuid, numeric, date, text, numeric, boolean) to authenticated;
+grant execute on function public.remove_oil_stock(uuid, uuid)                   to authenticated;
 grant execute on function public.record_oil_sale(uuid, date, jsonb)             to authenticated;
 grant execute on function public.void_oil_sale(uuid, uuid)                      to authenticated;
 

@@ -791,7 +791,8 @@ export const repo = {
     if (error) { if (missingTable(error)) return null; fail('oils', error); }
     return (data || []).map(o => ({
       id: o.id, name: o.name, sku: o.sku || 'OIL', price: Number(o.price), gst: Number(o.gst),
-      stock: Number(o.stock), min: Number(o.min_level), sort: o.sort_order
+      stock: Number(o.stock), min: Number(o.min_level), sort: o.sort_order,
+      buy: Number(o.buy_rate || 0)
     }));
   },
   async saveOil(o) {
@@ -814,10 +815,36 @@ export const repo = {
     const { error } = await sb.from('oil_products').update({ archived: true }).eq('id', id);
     if (error) { decNotRun(error); fail('archiveOil', error); }
   },
-  async addOilStock(id, qty, date) {
-    const { data, error } = await sb.rpc('add_oil_stock', { p_bunk: this.bunkId, p_oil: id, p_qty: qty, p_day: date || null, p_note: null });
-    if (error) { decNotRun(error); fail('addOilStock', error); }
+  /* opts: {rate, ref, opening}. A purchase needs its rate and goes on that
+     day's purchase invoice; opening stock needs none and stays off it. */
+  async addOilStock(id, qty, date, opts = {}) {
+    const { data, error } = await sb.rpc('add_oil_stock', { p_bunk: this.bunkId, p_oil: id, p_qty: qty,
+      p_day: date || null, p_note: opts.ref || null, p_rate: opts.rate ?? null, p_opening: !!opts.opening });
+    if (error) {
+      decNotRun(error);
+      /* the first December file had a five-argument add_oil_stock() */
+      if (/p_rate|p_opening|add_oil_stock/i.test(error.message || '') && /schema cache|does not exist/i.test(error.message || ''))
+        throw new Error('Purchase invoices need the latest supabase/fixes_dec.sql. Ask your BunkSoft administrator to run it again.');
+      fail('addOilStock', error);
+    }
     return Number(data);
+  },
+  async removeOilStock(moveId) {
+    const { error } = await sb.rpc('remove_oil_stock', { p_bunk: this.bunkId, p_move: moveId });
+    if (error) {
+      decNotRun(error); fail('removeOilStock', error);
+    }
+  },
+  /* Oil bought between two dates: one invoice per day. null when this
+     database does not have purchase rates yet. */
+  async loadOilPurchases(from, to) {
+    const { data, error } = await sb.from('oil_moves').select('*').eq('bunk_id', this.bunkId)
+      .eq('kind', 'stock').gte('day', from).lte('day', to).order('day', { ascending: false }).order('created_at');
+    if (error) { if (missingTable(error) || /rate|ref/i.test(error.message || '')) return null; fail('oilPurchases', error); }
+    return (data || []).map(m => ({
+      id: m.id, oil: m.oil_id, day: m.day, qty: Number(m.qty), rate: m.rate == null ? null : Number(m.rate),
+      ref: m.ref || m.note || '', time: new Date(m.created_at).toTimeString().slice(0, 5)
+    }));
   },
   /* One bill: {customer_name, phone, mode, customer_id, discount, items:[{oil_id, qty}]}.
      Prices and stock are checked by the database. */

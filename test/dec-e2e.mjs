@@ -224,10 +224,43 @@ ok('prices are saved from the table', oils.find(o=>o.id===o2040.id).price === 29
 await p.click(`[data-act="oilstock"][data-id="${o2040.id}"]`); await wait(300);
 await p.fill('#os_oilqty','1.5'); await p.click('[data-act="saveoilstock"]'); await wait(300);
 ok('half a piece is refused', /whole number/i.test(await toastText()));
-await p.fill('#os_oilqty','18'); await p.click('[data-act="saveoilstock"]'); await wait(1200);
+await p.fill('#os_oilqty','18'); await p.click('[data-act="saveoilstock"]'); await wait(400);
+ok('+ Stock asks for the purchase rate', /purchase rate/i.test(await toastText()));
+await p.fill('#os_oilrate','240'); await p.fill('#os_oilref','GULF/771');
+await p.click('[data-act="saveoilstock"]'); await wait(1200);
 ok('+ Stock adds 18 pieces', (await S()).oils.find(o=>o.id===o2040.id).stock === 18);
 await p.click(`[data-act="oilstock"][data-id="${oAD.id}"]`); await wait(300);
-await p.fill('#os_oilqty','2'); await p.click('[data-act="saveoilstock"]'); await wait(1200);
+await p.fill('#os_oilqty','2'); await p.fill('#os_oilrate','1700'); await p.click('[data-act="saveoilstock"]'); await wait(1200);
+
+console.log('\n3b. Purchase invoices: one a day');
+await p.click('[data-act="oilsetview"][data-v="invoices"]'); await wait(1200);
+ok('Lubricant oils has an Invoices tab', await shown('#purTable'));
+ok("today's invoice is numbered by the date", (await p.textContent('#oilSettings .invno')) === 'PUR-' + iso(0).replace(/-/g,''));
+ok('the opening stock from Add oil is not on it', !/2T Oil/.test(await p.textContent('#purTable')));
+ok('both + Stock entries are on it: 18 × 240 + 2 × 1,700 = 7,720',
+   (await count('#purTable tbody tr')) === 2 && (await p.textContent('#purTable tfoot')).includes('7,720.00'));
+ok('with the supplier bill number', /GULF\/771/.test(await p.textContent('#purTable')));
+await p.selectOption('#pu_oil', o2t.id); await wait(100);
+ok('picking an oil fills its last purchase rate (none yet for 2T)', await p.inputValue('#pu_rate') === '');
+await p.selectOption('#pu_oil', o2040.id); await p.dispatchEvent('#pu_oil','change'); await wait(100);
+ok('…and 240 for 20/40 - 1 Lit', await p.inputValue('#pu_rate') === '240');
+await p.selectOption('#pu_oil', o2t.id); await p.dispatchEvent('#pu_oil','change');
+await p.fill('#pu_qty','12'); await p.fill('#pu_rate','250'); await p.click('[data-act="addpurchase"]'); await wait(1400);
+ok('Add to invoice puts a third line on the same invoice', (await count('#purTable tbody tr')) === 3, await toastText());
+ok('and the stock goes up: 2T 38 → 50', (await S()).oils.find(o=>o.id===o2t.id).stock === 50);
+await p.click('[data-act="purpdf"]'); await wait(1500);
+const ppdf = await p.evaluate(()=>({t:window.__pdf.calls.join(' '), rows:window.__pdf.tables[0].body.length}));
+ok('the PDF is a purchase invoice with every line and a total', /PURCHASE INVOICE/.test(ppdf.t) && ppdf.rows === 4);
+answer(true);
+await p.evaluate(()=>[...document.querySelectorAll('#purTable [data-act="delpurchase"]')].pop().click()); await wait(1400);
+ok('a mistaken line comes off, and out of stock', (await count('#purTable tbody tr')) === 2 && (await S()).oils.find(o=>o.id===o2t.id).stock === 38);
+await setDate(iso(-1)); await wait(800);
+ok("yesterday's invoice is a separate one, empty", (await p.textContent('#oilSettings .invno')) === 'PUR-' + iso(-1).replace(/-/g,'') && /Nothing bought/.test(await p.textContent('#purTable')));
+await p.selectOption('#pu_oil', oDW.id); await p.fill('#pu_qty','24'); await p.fill('#pu_rate','20'); await p.click('[data-act="addpurchase"]'); await wait(1400);
+await setDate(iso(0)); await wait(800);
+ok("today's list shows yesterday under Earlier invoices", (await p.textContent('#purList')).includes('PUR-' + iso(-1).replace(/-/g,'')) && (await p.textContent('#purList')).includes('480.00'));
+ok("and today's invoice is unchanged", (await count('#purTable tbody tr')) === 2);
+await p.click('[data-act="oilsetview"][data-v="oils"]'); await wait(400);
 
 /* ===================================================================== 4 */
 console.log('\n4. Oil Sales: products, cart, checkout, bill');
@@ -235,8 +268,9 @@ const dayBefore = await p.evaluate(()=>{ const d=window.BunkSoft.S.days[window.B
 await p.click('[data-tab="oil"]'); await wait(1200);
 ok('Oil Sales is in the menu and opens', await shown('#oilTable'));
 ok('every oil is listed with price and stock', (await count('#oilTable tr[data-oilrow]')) === 31);
-ok('an oil with no stock says Out of stock', (await p.textContent(`tr[data-oilrow="${oDW.id}"]`)).includes('Out of stock'));
-ok('and has no Add to cart button', !(await p.$(`tr[data-oilrow="${oDW.id}"] [data-act="oiladd"]`)));
+const oNS = (await S()).oils.find(o=>o.name==='Acid');
+ok('an oil with no stock says Out of stock', (await p.textContent(`tr[data-oilrow="${oNS.id}"]`)).includes('Out of stock'));
+ok('and has no Add to cart button', !(await p.$(`tr[data-oilrow="${oNS.id}"] [data-act="oiladd"]`)));
 await p.fill('#oilSearch','20/40'); await p.dispatchEvent('#oilSearch','input'); await wait(200);
 ok('search narrows the list', (await count('#oilTable tr[data-oilrow]')) === 3);
 await p.fill('#oilSearch',''); await p.dispatchEvent('#oilSearch','input'); await wait(200);

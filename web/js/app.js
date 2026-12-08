@@ -478,7 +478,7 @@ const svgIcon=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
    agree, so an operator never presses a button that cannot work. */
 const MANAGER_ONLY=new Set(['loadaudit','openstock','delpay','delreceipt','deldip','delexpense','deldeposit',
   'newcust','savecust','rates','saverates','unlockopen',
-  'deladd','addoil','saveoil','saveoils','stdoils','oilstock','saveoilstock','deloil','voidoil']);
+  'deladd','addoil','addpurchase','delpurchase','saveoil','saveoils','stdoils','oilstock','saveoilstock','deloil','voidoil']);
 /* Actions that write records dated S.date. None of them may be dated in the
    future (M-1): rates are the exception, set a day ahead. */
 const DATED=new Set(['saveshift','clearshift','addcredit','delcredit','savepay','addreceipt',
@@ -1073,7 +1073,7 @@ function ensureOilSales(){
     .catch(e=>{ if(S.oilSales&&S.oilSales.date===d){S.oilSales.list=[];toast(e.message||'Could not load the bills.');} });
 }
 async function reloadOils(){
-  const o=await repo.loadOils(); S.oils=o===null?'missing':o; S.oilSales=null;
+  const o=await repo.loadOils(); S.oils=o===null?'missing':o; S.oilSales=null; S.oilBuys=null;
 }
 function oilState(){
   if(S.oils==='loading'||S.oils===undefined)return '<div class="empty">Loading the oils…</div>';
@@ -1294,6 +1294,117 @@ async function pdfOilBill(id){
   await savePdf(doc,'bill-'+x.bill+'-'+x.day+'.pdf');
 }
 
+/* ---- oil purchase invoices: everything bought on a day is one invoice ---- */
+const PUR_DAYS=60;
+const purNo=d=>'PUR-'+String(d).replace(/-/g,'');
+function ensureOilBuys(){
+  const to=S.date, from=shiftDate(S.date,-PUR_DAYS);
+  if(S.oilBuys&&S.oilBuys.to===to)return;
+  S.oilBuys={from,to,list:undefined};
+  repo.loadOilPurchases(from,to).then(l=>{ if(S.oilBuys&&S.oilBuys.to===to){S.oilBuys.list=l;render();} })
+    .catch(e=>{ if(S.oilBuys&&S.oilBuys.to===to){S.oilBuys.list=[];toast(e.message||'Could not load the purchases.');} });
+}
+/* {day, lines:[{...move, o, amt}], pieces, amount} */
+function purchaseDays(){
+  const by={};
+  (S.oilBuys?.list||[]).forEach(m=>{ (by[m.day]=by[m.day]||[]).push({...m,o:oilOf(m.oil)||{name:'(removed oil)',sku:''},amt:num(m.qty)*num(m.rate)}); });
+  return Object.keys(by).sort().reverse().map(day=>({day,lines:by[day],
+    pieces:by[day].reduce((a,l)=>a+num(l.qty),0),amount:by[day].reduce((a,l)=>a+l.amt,0)}));
+}
+const purchaseOf=d=>purchaseDays().find(x=>x.day===d)||{day:d,lines:[],pieces:0,amount:0};
+function vOilInvoices(){
+  ensureOilBuys();
+  const list=S.oilBuys?.list;
+  if(list===undefined)return '<div class="empty">Loading the invoices…</div>';
+  if(list===null)return `<div class="pb"><div class="banner warn" style="margin:0"><b>Purchase invoices need the latest December update.</b>
+    Run <code>supabase/fixes_dec.sql</code> again in the Supabase SQL editor, then reload this page.</div></div>`;
+  const can=repo.canConfigure(), inv=purchaseOf(S.date), days=purchaseDays().filter(x=>x.day!==S.date);
+  const oils=oilList(), first=oils[0];
+  return `<div class="pb">
+      <div class="invhead">
+        <div><div class="invno">${purNo(S.date)}</div><div class="sub">Purchase invoice · ${dmy(S.date)}${S.date===today()?' (today)':''}</div></div>
+        <div class="invsum"><div><span>Items</span><b class="num">${inv.lines.length}</b></div><div><span>Pieces</span><b class="num">${nf(inv.pieces,0)}</b></div>
+          <div><span>Amount</span><b class="num">${money2(inv.amount)}</b></div></div>
+        ${inv.lines.length?`<button class="btn ghost sm" data-act="purpdf" data-day="${esc(S.date)}">Download PDF</button>`:''}
+      </div>
+      ${can&&oils.length&&S.date<=today()?`<div class="fr" style="margin-top:16px">
+        <label class="f" style="flex:2 1 220px"><span>Oil</span><select id="pu_oil">${oils.map(o=>`<option value="${esc(o.id)}" data-rate="${num(o.buy)||''}">${esc(o.name)}</option>`).join('')}</select></label>
+        <label class="f"><span>Pieces <b class="req" title="Required">*</b></span><input type="number" id="pu_qty" min="1" step="1" placeholder="e.g. 24"></label>
+        <label class="f"><span>Rate ₹ / piece <b class="req" title="Required">*</b></span><input type="number" id="pu_rate" min="0.01" step="0.01" value="${num(first?.buy)||''}" placeholder="purchase rate"></label>
+        <label class="f"><span>Supplier bill no.</span><input type="text" id="pu_ref" maxlength="40" placeholder="optional"></label>
+        <button class="btn" data-act="addpurchase">Add to invoice</button>
+      </div>`:''}
+      <div class="tw boxed"><table id="purTable">
+        <thead><tr><th>#</th><th>Oil</th><th>Supplier bill</th><th class="r">Pieces</th><th class="r">Rate</th><th class="r">Amount</th><th></th></tr></thead>
+        <tbody>${inv.lines.map((l,i)=>`<tr><td class="num">${i+1}</td>
+          <td><div class="pname">${esc(l.o.name)}</div><div class="sub">${esc(l.time)}</div></td><td>${esc(l.ref||'—')}</td>
+          <td class="r num">${nf(l.qty,0)}</td><td class="r num">${l.rate==null?'—':money2(l.rate)}</td><td class="r num">${money2(l.amt)}</td>
+          <td class="r">${can?`<button class="x" data-act="delpurchase" data-id="${esc(l.id)}" title="Take off the invoice">✕</button>`:''}</td></tr>`).join('')
+          ||`<tr><td colspan="7" class="empty">Nothing bought on ${dmy(S.date)}.${can?' Add what came in above, or with + Stock on the Oils tab.':''}</td></tr>`}</tbody>
+        ${inv.lines.length?`<tfoot><tr class="totalrow"><td colspan="3">Total</td><td class="r num">${nf(inv.pieces,0)}</td><td></td><td class="r num">${money2(inv.amount)}</td><td></td></tr></tfoot>`:''}
+      </table></div>
+      <div class="setupnote">Everything added on one date goes on that date's invoice; the next day starts a new one. Change the date at the top to see or add to another day.</div>
+      <div class="sectitle" style="margin-top:22px">Earlier invoices <span class="sub" style="text-transform:none;letter-spacing:0">· last ${PUR_DAYS} days</span></div>
+      <div class="tw boxed" style="margin-top:0"><table id="purList">
+        <thead><tr><th>Invoice</th><th>Date</th><th class="r">Items</th><th class="r">Pieces</th><th class="r">Amount</th><th></th></tr></thead>
+        <tbody>${days.map(x=>`<tr><td class="num">${purNo(x.day)}</td><td>${dmy(x.day)}</td><td class="r num">${x.lines.length}</td>
+          <td class="r num">${nf(x.pieces,0)}</td><td class="r num">${money2(x.amount)}</td>
+          <td class="r nowrap"><button class="btn ghost sm" data-act="purview" data-day="${esc(x.day)}">View</button>
+            <button class="btn ghost sm" data-act="purpdf" data-day="${esc(x.day)}">PDF</button></td></tr>`).join('')
+          ||'<tr><td colspan="6" class="empty">No other purchases in this period.</td></tr>'}</tbody></table></div>
+    </div>`;
+}
+function addPurchase(){
+  const id=$('#pu_oil').value, o=oilOf(id); if(!o)return toast('Pick an oil.');
+  const q=num($('#pu_qty').value), rate=num($('#pu_rate').value), ref=$('#pu_ref').value.trim();
+  if(!(q>0)||q!==Math.floor(q))return bad('#pu_qty','Enter a whole number of pieces, more than zero.');
+  if(!(rate>0))return bad('#pu_rate','Enter the purchase rate per piece.');
+  return mutate(async()=>{ await repo.addOilStock(id,q,S.date,{rate,ref}); await reloadOils(); },
+    nf(q,0)+' × '+o.name+' added to '+purNo(S.date)+'.');
+}
+function delPurchase(mid){
+  const m=(S.oilBuys?.list||[]).find(x=>x.id===mid); if(!m)return;
+  const o=oilOf(m.oil);
+  if(!confirm('Take '+nf(m.qty,0)+' × '+(o?o.name:'this oil')+' off the invoice?\n\nThe pieces come out of stock too.'))return;
+  return mutate(async()=>{ await repo.removeOilStock(mid); await reloadOils(); },'Taken off the invoice.');
+}
+function openPurchase(day){
+  const inv=purchaseOf(day);
+  S.modal=()=>`<div class="scrim"><div class="modal wide" role="dialog" aria-modal="true">
+    <div class="ph"><h2>${purNo(day)}</h2><span class="hint">Purchase invoice · ${dmy(day)}</span><span class="spacer"></span><button class="x" data-act="closemodal">✕</button></div>
+    <div class="pb"><div class="tw boxed" style="margin-top:0"><table>
+      <thead><tr><th>#</th><th>Oil</th><th>Supplier bill</th><th class="r">Pieces</th><th class="r">Rate</th><th class="r">Amount</th></tr></thead>
+      <tbody>${inv.lines.map((l,i)=>`<tr><td class="num">${i+1}</td><td>${esc(l.o.name)}</td><td>${esc(l.ref||'—')}</td>
+        <td class="r num">${nf(l.qty,0)}</td><td class="r num">${l.rate==null?'—':money2(l.rate)}</td><td class="r num">${money2(l.amt)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr class="totalrow"><td colspan="3">Total</td><td class="r num">${nf(inv.pieces,0)}</td><td></td><td class="r num">${money2(inv.amount)}</td></tr></tfoot>
+    </table></div></div>
+    <div class="pb mfoot"><button class="btn ghost" data-act="closemodal">Close</button>
+      <button class="btn" data-act="purpdf" data-day="${esc(day)}">Download PDF</button></div></div></div>`;
+  render();
+}
+async function pdfPurchase(day){
+  const inv=purchaseOf(day); if(!inv.lines.length)return toast('Nothing was bought on '+dmy(day)+'.');
+  let lib; try{ lib=await pdfReady(); }catch(e){ return toast('Could not load the PDF library. Check the connection and try again.'); }
+  const doc=new lib.jsPDF({unit:'pt',format:'a4'});
+  let y=pdfHead(doc,'PURCHASE INVOICE','No. '+purNo(day)+'   ·   '+dmy(day));
+  const refs=[...new Set(inv.lines.map(l=>l.ref).filter(Boolean))];
+  y=pdfCards(doc,y,[
+    {k:'Amount',v:R2(inv.amount),s:'lubricant oils bought',tint:[228,238,253],ink:BLUE},
+    {k:'Items',v:String(inv.lines.length),s:'lines on this invoice',tint:[236,242,251],ink:BLUE},
+    {k:'Pieces',v:nf(inv.pieces,0),s:'added to stock',tint:[226,245,236],ink:[14,122,78]},
+    {k:'Supplier bills',v:String(refs.length||'—'),s:refs.slice(0,2).join(', ')||'none entered',tint:[236,242,251],ink:BLUE}
+  ]);
+  y=pdfSec(doc,y,'Items bought');
+  y=pdfTable(doc,y,['#','Oil','SKU','Supplier bill','Pieces','Rate','Amount'],
+    [...inv.lines.map((l,i)=>[String(i+1),l.o.name,l.o.sku||'',l.ref||'',nf(l.qty,0),l.rate==null?'':R2(l.rate),R2(l.amt)]),
+     [{content:'Total',colSpan:4,styles:{fontStyle:'bold'}},{content:nf(inv.pieces,0),styles:{fontStyle:'bold'}},'',
+      {content:R2(inv.amount),styles:{fontStyle:'bold'}}]],
+    {0:{cellWidth:24},4:{halign:'right',cellWidth:48},5:{halign:'right',cellWidth:70},6:{halign:'right',cellWidth:80}});
+  y=pdfRows(doc,y,[['Invoice total',R2(inv.amount),true],['Rupees '+inWords(Math.round(inv.amount))+' only','']]);
+  pdfFinish(doc,true,y);
+  await savePdf(doc,'purchase-'+purNo(day)+'.pdf');
+}
+
 /* Settings → Lubricant oils */
 function vOilSettings(){
   ensureOils();
@@ -1302,9 +1413,13 @@ function vOilSettings(){
   const missingStd=STD_OILS.filter(n=>!have.has(n.toLowerCase())).length;
   const dis=can?'':' disabled';
   return `<div class="panel" id="oilSettings">
-    <div class="ph"><h2>Lubricant oils</h2><span class="hint">2T oil, engine oil, coolant — billed on the Oil Sales page</span>
-      <span class="spacer"></span>${!state&&can?'<button class="btn sm" data-act="addoil">Add oil</button>':''}</div>
-    ${state||`${oils.length?`<div class="pb tight"><div class="tw"><table id="oilSetTable">
+    <div class="ph"><h2>Lubricant oils</h2>
+      ${state?'':`<div class="seg" role="tablist">
+        <button role="tab" data-act="oilsetview" data-v="oils" aria-selected="${(S.oilSetView||'oils')==='oils'}">Oils</button>
+        <button role="tab" data-act="oilsetview" data-v="invoices" aria-selected="${S.oilSetView==='invoices'}">Invoices</button></div>`}
+      <span class="hint">${S.oilSetView==='invoices'?'what was bought, one invoice a day':'2T oil, engine oil, coolant — billed on the Oil Sales page'}</span>
+      <span class="spacer"></span>${!state&&can&&S.oilSetView!=='invoices'?'<button class="btn sm" data-act="addoil">Add oil</button>':''}</div>
+    ${state||(S.oilSetView==='invoices'?vOilInvoices():'')||`${oils.length?`<div class="pb tight"><div class="tw"><table id="oilSetTable">
       <thead><tr><th>Name</th><th>SKU</th><th class="r">Price ₹</th><th class="r">GST %</th><th class="r">In stock</th><th class="r">Reorder at</th><th></th></tr></thead>
       <tbody>${oils.map(o=>`<tr data-oil="${esc(o.id)}">
         <td><input type="text" data-of="name" value="${esc(o.name)}" maxlength="60" class="w-name"${dis}></td>
@@ -1348,7 +1463,7 @@ function saveNewOil(){
   if(stock<0||stock!==Math.floor(stock))return bad('#no_stock','Opening stock is a whole number of pieces.');
   return mutate(async()=>{
     const r=await repo.saveOil({name,sku:$('#no_sku').value.trim().toUpperCase()||'OIL',price,gst,min,sort:oilList().length+1});
-    if(stock>0)await repo.addOilStock(r.id,stock,S.date);
+    if(stock>0)await repo.addOilStock(r.id,stock,S.date,{opening:true});
     S.modal=null; await reloadOils();
   },name+' added.');
 }
@@ -1389,7 +1504,10 @@ function openOilStock(id){
     `<div class="kvgrid"><div><span>In stock now</span><b>${nf(o.stock,0)} pieces</b></div><div><span>Price</span><b>${num(o.price)?money2(o.price):'not set'}</b></div></div>
     <div class="fr two" style="margin-top:14px">
       <label class="f"><span>Pieces to add <b class="req" title="Required">*</b></span><input type="number" id="os_oilqty" min="1" step="1" placeholder="e.g. 24"></label>
-    </div>`,
+      <label class="f"><span>Purchase rate ₹ / piece <b class="req" title="Required">*</b></span><input type="number" id="os_oilrate" min="0.01" step="0.01" value="${num(o.buy)||''}" placeholder="from the supplier's bill"></label>
+      <label class="f span2"><span>Supplier bill no.</span><input type="text" id="os_oilref" maxlength="40" placeholder="optional"></label>
+    </div>
+    <div class="setupnote">Goes on the purchase invoice for ${dmy(S.date)}, with everything else bought that day.</div>`,
     `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="saveoilstock" data-id="${esc(o.id)}">Add stock</button>`);
   render();
   setTimeout(()=>$('#os_oilqty')?.focus(),30);
@@ -1398,7 +1516,9 @@ function saveOilStock(id){
   const o=oilOf(id); if(!o)return;
   const q=num($('#os_oilqty').value);
   if(!(q>0)||q!==Math.floor(q))return bad('#os_oilqty','Enter a whole number of pieces, more than zero.');
-  return mutate(async()=>{ await repo.addOilStock(id,q,S.date); S.modal=null; await reloadOils(); },
+  const rate=num($('#os_oilrate').value);
+  if(!(rate>0))return bad('#os_oilrate','Enter the purchase rate per piece — it goes on the day\'s invoice.');
+  return mutate(async()=>{ await repo.addOilStock(id,q,S.date,{rate,ref:$('#os_oilref').value.trim()}); S.modal=null; await reloadOils(); },
     nf(q,0)+' × '+o.name+' added — '+nf(num(o.stock)+q,0)+' in stock.');
 }
 
@@ -1880,6 +2000,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
   if(e.target.id==='as_tank')stockPreview();
+  if(e.target.id==='pu_oil'){ const r=e.target.selectedOptions[0]?.dataset.rate, el=$('#pu_rate'); if(el)el.value=r||''; }
   if(e.target.id&&e.target.id.startsWith('oc_'))checkoutLive(e);
 });
 document.addEventListener('click',async e=>{
@@ -1972,6 +2093,11 @@ document.addEventListener('click',async e=>{
       return mutate(async()=>{ await repo.voidOilSale(x.id); await reloadOils(); },'Bill #'+x.bill+' cancelled.');
     },
     'addoil':()=>openAddOil(),
+    'oilsetview':()=>{S.oilSetView=b.dataset.v;render();},
+    'addpurchase':()=>addPurchase(),
+    'delpurchase':()=>delPurchase(b.dataset.id),
+    'purview':()=>openPurchase(b.dataset.day),
+    'purpdf':()=>pdfPurchase(b.dataset.day),
     'saveoil':()=>saveNewOil(),
     'saveoils':()=>saveOils(),
     'stdoils':()=>addStdOils(),

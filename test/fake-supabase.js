@@ -270,7 +270,7 @@ export function createFakeClient(T, state) {
             if (T.oil_products.some(o => o.bunk_id === x.bunk_id && !o.archived &&
                 o.name.trim().toLowerCase() === String(x.name).trim().toLowerCase())) {
               const e = new Error('duplicate key value violates unique constraint "oil_products_name_uq"'); e.code = '23505'; throw e; }
-            x.stock = 0; x.sku = x.sku || 'OIL'; x.gst = x.gst ?? 18; x.min_level = x.min_level ?? 0; x.sort_order = x.sort_order ?? 0; x.archived = false;
+            x.stock = 0; x.buy_rate = 0; x.sku = x.sku || 'OIL'; x.gst = x.gst ?? 18; x.min_level = x.min_level ?? 0; x.sort_order = x.sort_order ?? 0; x.archived = false;
           });
         }
         if (!q._op) {
@@ -388,13 +388,27 @@ export function createFakeClient(T, state) {
       T.stock_additions.push(row); t.current_stock = v; audit('stock_additions', 'INSERT', null, row);
       return { id: row.id, before: Math.max(was, 0), added: +p_qty, after: v };
     },
-    add_oil_stock: ({ p_bunk, p_oil, p_qty, p_day }) => {
+    add_oil_stock: ({ p_bunk, p_oil, p_qty, p_day, p_note, p_rate, p_opening }) => {
       if (noDec()) decFnMissing('add_oil_stock');
       if (!isMgr(p_bunk)) throw new Error('Only the owner or a manager can add oil stock.');
       chkD(!(+p_qty > 0) || +p_qty !== Math.trunc(+p_qty), 'Enter a whole number of pieces to add.');
+      chkD((p_day || todayIso()) > todayIso(), 'Entries cannot be dated in the future.');
+      chkD(p_rate != null && +p_rate < 0, 'The purchase rate cannot be negative.');
+      chkD(!p_opening && !(+p_rate > 0), "Enter the purchase rate — it goes on the day's purchase invoice.");
       const o = T.oil_products.find(x => x.id === p_oil && x.bunk_id === p_bunk && !x.archived); if (!o) throw new Error('No such oil.');
-      o.stock = +o.stock + +p_qty;
-      T.oil_moves.push({ id: uuid(), bunk_id: p_bunk, oil_id: p_oil, day: p_day || todayIso(), kind: 'stock', qty: +p_qty });
+      o.stock = +o.stock + +p_qty; if (+p_rate > 0) o.buy_rate = +p_rate;
+      T.oil_moves.push({ id: uuid(), bunk_id: p_bunk, oil_id: p_oil, day: p_day || todayIso(), kind: p_opening ? 'opening' : 'stock',
+        qty: +p_qty, rate: +p_rate > 0 ? +p_rate : null, ref: (p_note || '').trim() || null, created_at: new Date().toISOString() });
+      return o.stock;
+    },
+    remove_oil_stock: ({ p_bunk, p_move }) => {
+      if (noDec()) decFnMissing('remove_oil_stock');
+      if (!isMgr(p_bunk)) throw new Error('Only the owner or a manager can change a purchase invoice.');
+      const k = T.oil_moves.findIndex(m => m.id === p_move && m.bunk_id === p_bunk && ['stock','opening'].includes(m.kind));
+      if (k < 0) throw new Error('No such purchase line.');
+      const m = T.oil_moves[k], o = T.oil_products.find(x => x.id === m.oil_id);
+      chkD(+o.stock < +m.qty, 'Only ' + Math.max(0, +o.stock) + ' of ' + o.name + ' are in stock now — the rest were sold. It cannot come off the invoice.');
+      o.stock = +o.stock - +m.qty; T.oil_moves.splice(k, 1);
       return o.stock;
     },
     record_oil_sale: ({ p_bunk, p_day, p_sale }) => {
