@@ -866,3 +866,18 @@ permission is exactly as before. No SQL to run.
 - Larger type (16–18 px), 48–58 px buttons and fields, simpler dialogs; on a
   phone the four jobs stack and the cards drop the wide columns.
 - `test/admin-e2e.mjs` follows the new screens and words: 76 checks pass.
+
+### 9 December, later (v1.7.1) — full-width admin layout
+
+- A left sidebar (Home, Bunks, Users, Admins, History, with icons and the
+  signed-in admin at the bottom) replaces the top bar, and the content uses
+  the whole width of the screen instead of one narrow column.
+- Home fits one screen: the date, the greeting and the three numbers across
+  the top, the four jobs in one row, the bunks as a grid of tiles, and a
+  "Need a look" list beside them that opens the bunk.
+- Bunks and Users are grids of cards (three across on a wide screen); each bunk
+  card shows owner, team, days of entries and when it was added. Add a new bunk
+  shows its three parts side by side. Users and Admins keep their forms beside
+  the list.
+- A laptop (1366 px) keeps the four jobs in one row; on a phone the sidebar
+  becomes a bar across the top and everything stacks.

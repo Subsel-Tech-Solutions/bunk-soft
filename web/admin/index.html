@@ -29,8 +29,9 @@
 <div id="gate"></div>
 
 <!-- The console itself. -->
-<div id="shell" hidden>
-  <header class="abar">
+<div id="shell" class="layout" hidden>
+  <!-- A sidebar on a computer; a bar across the top on a phone. -->
+  <aside class="aside abar">
     <div class="abrand">
       <span class="amark" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -41,16 +42,22 @@
     </div>
     <nav class="atabs" id="atabs" aria-label="Sections"></nav>
     <div class="aspacer"></div>
-    <span class="awho" id="awho"></span>
-    <button class="abtn ghost icon" id="a_theme" title="Light or dark screen" aria-label="Light or dark screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
-    <button class="abtn ghost" id="a_out">Sign out</button>
-  </header>
+    <div class="ame">
+      <div class="awho" id="awho"></div>
+      <div class="ameacts">
+        <button class="abtn ghost icon" id="a_theme" title="Light or dark screen" aria-label="Light or dark screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
+        <button class="abtn ghost" id="a_out">Sign out</button>
+      </div>
+    </div>
+  </aside>
 
-  <main class="awrap" id="aview"></main>
-  <footer class="afoot">
-    Subsel Tech Solutions Pvt Ltd · administration console ·
-    <span id="a_idle" class="aidle"></span>
-  </footer>
+  <div class="amain">
+    <main class="awrap" id="aview"></main>
+    <footer class="afoot">
+      Subsel Tech Solutions Pvt Ltd · administration console ·
+      <span id="a_idle" class="aidle"></span>
+    </footer>
+  </div>
 </div>
 
 <div id="alayer"></div>
