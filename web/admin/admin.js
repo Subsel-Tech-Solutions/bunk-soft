@@ -266,110 +266,230 @@ async function load() {
   };
 }
 
-/* ================================ views ================================= */
+/* ================================ views =================================
+   December 2026 redesign: built for someone who does not use computers much.
+   Big buttons that say what they do, one job per screen, plain words
+   ("Switch off" not "Disable"), and the login details handed over with one
+   tap. Every element id and data-act the actions below rely on is kept. */
 const TABS = [
-  ['overview',  'Overview'],
-  ['business',  'Businesses'],
+  ['overview',  'Home'],
+  ['business',  'Bunks'],
   ['accounts',  'Users'],
-  ['admins',    'Administrators'],
-  ['activity',  'Activity']
+  ['admins',    'Admins'],
+  ['activity',  'History']
 ];
+/* Screens reached from Home that are not tabs of their own. */
+const SUBSCREENS = { new: 'overview', done: 'overview' };
+/* The login details just created, for the "done" screen. */
+let doneCard = null;
+
+const ICON = {
+  plus:  '<path d="M12 5v14M5 12h14"/>',
+  user:  '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><path d="M18 8v6M15 11h6"/>',
+  key:   '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
+  power: '<path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/>',
+  back:  '<path d="M15 5l-7 7 7 7"/>',
+  next:  '<path d="M9 5l7 7-7 7"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  copy:  '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
+  chat:  '<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19z"/>',
+  print: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+  info:  '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  team:  '<circle cx="8" cy="9" r="3"/><circle cx="17" cy="10" r="2.5"/><path d="M2.5 19c.5-3 2.8-4.6 5.5-4.6s5 1.6 5.5 4.6M14 15.2c2.6-.4 5.6.6 6.5 3.8"/>'
+};
+const ico = (k, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
+const initials = s => String(s || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
+const daysSince = iso => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86400000) : null;
+
+/* One status a person can read at a glance: [pill class, words]. */
+function bunkStatus(b) {
+  if (b.disabled) return ['bad', 'Switched off'];
+  if (b.owner_suspended) return ['wr', 'Owner blocked'];
+  if (!(b.days_recorded > 0)) return ['wr', 'Not started yet'];
+  const d = daysSince(b.last_activity);
+  if (d === null || d >= 7) return ['wr', d === null ? 'Not used yet' : 'Not used for ' + d + ' days'];
+  return ['ok', 'Working · ' + ago(b.last_activity)];
+}
+const needsLook = () => data.businesses.filter(b => !b.disabled && bunkStatus(b)[0] === 'wr').length;
 
 function render() {
   if (!me || !me.is_admin) return;
   gate.hidden = true; gate.innerHTML = '';
   shell.hidden = false;
 
+  const navTab = SUBSCREENS[tab] || tab;
   $('#atabs').innerHTML = TABS.map(([k, label]) =>
-    `<button class="atab" data-tab="${k}" aria-current="${k === tab}">${esc(label)}
-      ${k === 'business' ? `<span class="pill ac">${data.businesses.length}</span>` : ''}</button>`).join('');
+    `<button class="atab" data-tab="${k}" aria-current="${k === navTab}">${esc(label)}${
+      k === 'business' ? ` <span class="cnt">${data.businesses.length}</span>` : ''}</button>`).join('');
   $('#awho').textContent = (me.name ? me.name + ' · ' : '') + (me.email || '');
 
   view.innerHTML =
       tab === 'overview' ? vOverview()
+    : tab === 'new'      ? vNewBusiness()
+    : tab === 'done'     ? vDone()
     : tab === 'business' ? vBusinesses()
     : tab === 'accounts' ? vAccounts()
     : tab === 'admins'   ? vAdmins()
     :                      vActivity();
 
-  /* A handover card outlives the re-render that follows creating an account —
-     the administrator still has to read the password off it. */
+  /* A handover card outlives the re-render that follows creating a login:
+     the administrator still has to send the password on. */
   if (pendingHandover) {
-    const host = $('#' + pendingHandover.into) || view;
+    const host = $('#' + pendingHandover.into) || $('#ho_out') || view;
     host.innerHTML = handover(pendingHandover.title, pendingHandover.rows);
     host.scrollIntoView({ behavior: 'smooth', block: 'center' });
     pendingHandover = null;
   }
 
+  restoreDraft();
   wire();
 }
 
-/* --------------------------------------------------------- overview ----- */
+/* ------------------------------------------------------------ home ----- */
 function vOverview() {
   const s = data.stats || {};
-  const recent = data.businesses.slice(0, 6);
+  const recent = data.businesses.slice(0, 5);
+  const off = data.businesses.filter(b => b.disabled).length;
+  const first = (me.name || '').split(/\s+/)[0];
   return `
+  <div id="nb_out"></div>
+  <section class="hero">
+    <h1>${first ? 'Hi ' + esc(first) + ', what' : 'What'} do you want to do?</h1>
+    <p>Pick one. Each screen tells you what to fill in and what happens next.</p>
+  </section>
+
+  <div class="tiles">
+    <button class="tile main" data-act="gonew">
+      <span class="tico">${ico('plus')}</span>
+      <span class="tt">Add a new bunk</span>
+      <span class="ts">Creates the bunk and the owner's login</span>
+    </button>
+    <button class="tile" data-act="goworker">
+      <span class="tico teal">${ico('user')}</span>
+      <span class="tt">Add a worker</span>
+      <span class="ts">A manager or operator for a bunk</span>
+    </button>
+    <button class="tile" data-act="gopassword">
+      <span class="tico amber">${ico('key')}</span>
+      <span class="tt">Forgot password</span>
+      <span class="ts">Make a new password for someone</span>
+    </button>
+    <button class="tile" data-tab="business">
+      <span class="tico red">${ico('power')}</span>
+      <span class="tt">Switch a bunk off or on</span>
+      <span class="ts">For unpaid bills — nothing is deleted</span>
+    </button>
+  </div>
+
   <div class="stats">
-    ${stat('Businesses', s.businesses ?? 0,
-        s.disabled_bunks ? s.disabled_bunks + ' disabled' : 'bunks on the platform')}
-    ${stat('Active this week', s.active_this_week ?? 0, 'entered a shift in 7 days')}
-    ${stat('Users', s.accounts ?? 0, 'logins in total')}
-    ${stat('Suspended', s.suspended ?? 0, 'blocked from signing in')}
-    ${stat('Shifts this week', s.shifts_this_week ?? 0, 'across every bunk')}
-    ${stat('Administrators', s.admins ?? 0, 'Subsel staff with access')}
+    ${stat('Bunks', s.businesses ?? data.businesses.length, off ? (data.businesses.length - off) + ' on · ' + off + ' switched off' : 'all switched on')}
+    ${stat('Used this week', s.active_this_week ?? 0, 'bunks that entered sales', 'good')}
+    ${stat('Need a look', needsLook(), 'not started, or not used for a week', needsLook() ? 'warn' : '')}
   </div>
 
-  <div class="p">
-    <div class="ph"><h2>Add a business</h2><span class="hint">creates the owner's login and their bunk in one step</span></div>
-    <div class="pb">${formNewBusiness()}</div>
-  </div>
+  <section class="p">
+    <div class="ph"><h2>Your bunks</h2><span class="grow"></span>
+      ${data.businesses.length > recent.length ? `<button class="btn ghost" data-tab="business">See all ${data.businesses.length}</button>` : ''}</div>
+    <div class="blist">${recent.map(bunkCard).join('')
+      || `<div class="empty big">No bunks yet.<br><button class="btn" data-act="gonew">${ico('plus')} Add the first bunk</button></div>`}</div>
+  </section>
 
-  <div class="p">
-    <div class="ph"><h2>Newest businesses</h2><span class="grow"></span>
-      <button class="linkbtn" data-tab="business">See all ${data.businesses.length}</button></div>
-    <div class="pb tight"><div class="tw"><table>
-      <thead><tr><th>Bunk</th><th>Owner</th><th>Added</th><th>Last used</th></tr></thead>
-      <tbody>${recent.map(b => `<tr>
-        <td><div class="name">${esc(b.name)}</div><div class="sub">${esc([b.brand, b.place].filter(Boolean).join(' · ') || '—')}</div></td>
-        <td><div>${esc(b.owner_name || '—')}</div><div class="sub">${esc(b.owner_email || '—')}</div></td>
-        <td class="sub">${dmy(b.created_at)}</td>
-        <td class="sub">${ago(b.last_activity)}</td></tr>`).join('')
-        || `<tr><td colspan="4" class="empty">No businesses yet. Add the first one above.</td></tr>`}
-      </tbody></table></div></div>
-  </div>
+  <div class="note">${ico('info')}<span>Admins cannot read a customer's sales, cash, credit or expense figures — the
+    database keeps every bunk sealed, from this console too. Here you see who the customers are and whether
+    they use the software.</span></div>`;
+}
 
-  <div class="note">
-    Being an administrator does not let you read a customer's sales, cash, credit or expense figures —
-    row-level security keeps every bunk sealed, including from this console. What you see here is who the
-    customers are and how much they use the software.
+const stat = (k, v, s, tone) => `<div class="stat ${tone || ''}"><div class="k">${esc(k)}</div>
+  <div class="v">${esc(String(v))}</div><div class="s">${esc(s)}</div></div>`;
+
+/* A bunk as a card. Full actions on the Bunks screen; a summary on Home. */
+function bunkCard(b, full) {
+  const [tone, words] = bunkStatus(b);
+  return `<div class="bcard${b.disabled ? ' off' : ''}">
+    <div class="av">${esc(initials(b.name))}</div>
+    <div class="bmain">
+      <div class="bname">${esc(b.name)}</div>
+      <div class="bsub">${esc([b.brand, b.place].filter(Boolean).join(' · ') || '—')}</div>
+      <div class="bsub">Owner: <b>${esc(b.owner_name || '—')}</b>${b.owner_email ? ' · ' + esc(b.owner_email) : ' · no owner'}</div>
+      ${full ? `<div class="bmeta">${b.staff_count ?? 0} on the team · ${b.days_recorded ?? 0} days of entries · added ${dmy(b.created_at)}</div>` : ''}
+    </div>
+    <span class="pill ${tone}">${esc(words)}</span>
+    ${full ? `<div class="bacts">
+      <button class="btn ghost" data-act="team" data-id="${esc(b.bunk_id)}">${ico('team')} Team (${b.staff_count ?? 0})</button>
+      ${b.owner_id ? `<button class="btn ghost" data-act="resetpw" data-id="${esc(b.owner_id)}"
+          data-email="${esc(b.owner_email || '')}">${ico('key')} Owner's password</button>` : ''}
+      <button class="btn ${b.disabled ? 'go' : 'danger-ghost'}" data-act="togglebunk"
+        data-id="${esc(b.bunk_id)}" data-name="${esc(b.name)}" data-on="${b.disabled ? '0' : '1'}">
+        ${ico('power')} ${b.disabled ? 'Switch on' : 'Switch off'}</button>
+    </div>` : `<button class="btn ghost" data-act="openbunk" data-id="${esc(b.bunk_id)}">Open</button>`}
   </div>`;
 }
 
-const stat = (k, v, s) => `<div class="stat"><div class="k">${esc(k)}</div>
-  <div class="v">${esc(String(v))}</div><div class="s">${esc(s)}</div></div>`;
-
-function formNewBusiness() {
+/* ----------------------------------------------------- new bunk ------- */
+function vNewBusiness() {
   return `
-  <div class="fr">
-    <label class="f"><span>Bunk name</span><input type="text" id="nb_bunk" placeholder="Sri Balaji Fuels"></label>
-    <label class="f"><span>Oil company</span><input type="text" id="nb_brand" placeholder="Indian Oil / BPCL / HPCL"></label>
-    <label class="f"><span>Location</span><input type="text" id="nb_place" placeholder="Thanjavur, Tamil Nadu"></label>
+  <div class="pagehead">
+    <button class="btn ghost" data-tab="overview">${ico('back')} Back</button>
+    <div><h1>Add a new bunk</h1><p>Three short parts. Only the ones marked <b class="req">*</b> must be filled.</p></div>
   </div>
-  <div class="fr" style="margin-top:12px">
-    <label class="f"><span>Owner's name</span><input type="text" id="nb_name" placeholder="R Balaji"></label>
-    <label class="f"><span>Owner's email — this is their username</span>
-      <input type="email" id="nb_email" placeholder="balaji@example.com" inputmode="email"
-             autocapitalize="none" spellcheck="false"></label>
-    <label class="f"><span>Phone <i class="sub">(optional)</i></span><input type="text" id="nb_phone" placeholder="98765 43210"></label>
+
+  <section class="p step">
+    <div class="stephead"><span class="sn">1</span><div><h2>The bunk</h2><p>As written on its board.</p></div></div>
+    <div class="pb">
+      <label class="f"><span>Bunk name <b class="req">*</b></span><input type="text" id="nb_bunk" placeholder="e.g. Sri Balaji Fuels"></label>
+      <div class="f"><span>Oil company</span>
+        <div class="chips">${['Indian Oil', 'BPCL', 'HPCL', 'Nayara', 'Shell', 'Jio-bp'].map(c =>
+          `<button class="chip" data-act="pickbrand" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+        <input type="text" id="nb_brand" placeholder="or type it here" aria-label="Oil company"></div>
+      <label class="f"><span>Town</span><input type="text" id="nb_place" placeholder="e.g. Thanjavur, Tamil Nadu"></label>
+    </div>
+  </section>
+
+  <section class="p step">
+    <div class="stephead"><span class="sn">2</span><div><h2>The owner</h2><p>Their email is the username they sign in with.</p></div></div>
+    <div class="pb two">
+      <label class="f"><span>Owner's name</span><input type="text" id="nb_name" placeholder="e.g. R Balaji"></label>
+      <label class="f"><span>Phone</span><input type="tel" id="nb_phone" placeholder="e.g. 98765 43210" inputmode="tel"></label>
+      <label class="f span2"><span>Owner's email <b class="req">*</b></span>
+        <input type="email" id="nb_email" placeholder="e.g. balaji@example.com" inputmode="email"
+               autocapitalize="none" spellcheck="false"></label>
+    </div>
+  </section>
+
+  <section class="p step">
+    <div class="stephead"><span class="sn">3</span><div><h2>Their password</h2><p>Made for you. You will send it to the owner on the next screen.</p></div></div>
+    <div class="pb">
+      <div class="pwrow">
+        <label class="f"><span>Password</span><input type="text" id="nb_pass" class="pw" value="${esc(suggestPassword())}" spellcheck="false"></label>
+        <button class="btn ghost" data-act="regen">Make another</button>
+      </div>
+      <p class="pwhint">At least 10 letters and numbers. The owner can change it after signing in.</p>
+    </div>
+  </section>
+
+  <div class="actionbar">
+    <button class="btn ghost big" data-tab="overview">Cancel</button>
+    <button class="btn big" data-act="createbusiness">${ico('check')} Create the bunk</button>
   </div>
-  <div class="pwrow">
-    <label class="f"><span>Password to hand over</span>
-      <input type="text" id="nb_pass" value="${esc(suggestPassword())}" spellcheck="false"></label>
-    <button class="btn ghost" data-act="regen">New password</button>
-    <button class="btn" data-act="createbusiness">Create the business</button>
+  <div id="nb_out"></div>`;
+}
+
+/* ------------------------------------------------- done: hand over ---- */
+function vDone() {
+  if (!doneCard) return vOverview();
+  return `
+  <div class="donehead">
+    <span class="okmark">${ico('check')}</span>
+    <div><h1>${esc(doneCard.bunk)} is ready</h1>
+      <p>Now send these login details to ${esc(doneCard.owner || 'the owner')}.</p></div>
   </div>
-  <p class="pwhint">At least 10 characters, with letters and digits. They can change it after signing in.</p>
-  <div id="nb_out" style="margin-top:14px"></div>`;
+  <div id="ho_out">${handover('Login details', doneCard.rows)}</div>
+  <div class="actionbar">
+    <button class="btn ghost big" data-act="gonew">${ico('plus')} Add another bunk</button>
+    <button class="btn big" data-act="donehome">I have sent it — go home</button>
+  </div>`;
 }
 
 /* The one moment the password is visible. Shown until dismissed, because the
@@ -379,187 +499,140 @@ function handover(title, rows, note) {
   return `<div class="handover">
     <h3>${esc(title)}</h3>
     <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
-    <div class="row">
-      <button class="btn sm" data-act="copyblock" data-text="${esc(text)}">Copy all</button>
-      <button class="btn ghost sm" data-act="dismiss">Done</button>
+    <div class="hacts">
+      <a class="btn wa" href="https://wa.me/?text=${encodeURIComponent('BunkSoft login\n' + text)}" target="_blank" rel="noopener">${ico('chat')} Send on WhatsApp</a>
+      <button class="btn ghost" data-act="copyblock" data-text="${esc(text)}">${ico('copy')} Copy</button>
+      <button class="btn ghost" data-act="printhand">${ico('print')} Print</button>
+      <button class="btn ghost" data-act="dismiss">Done</button>
     </div>
-    <div class="sub">${esc(note || 'This password is shown once. It is stored only as a hash, so it cannot be read back — if it is lost, set a new one.')}</div>
+    <div class="warnline">${ico('info')}<span>${esc(note || 'This password is shown once. It is stored only as a hash, so it cannot be read back — if it is lost, make a new one with Forgot password.')}</span></div>
   </div>`;
 }
 
-/* -------------------------------------------------------- businesses --- */
+/* -------------------------------------------------------- bunks ------- */
 function vBusinesses() {
   const off = data.businesses.filter(b => b.disabled).length;
   return `
-  <div class="p">
-    <div class="ph"><h2>Businesses</h2>
-      <span class="hint">${data.businesses.length} on the platform${off ? ` · ${off} disabled` : ''}</span>
-      <span class="grow"></span>
-      <input type="search" id="bq" placeholder="Search name, owner, town…" style="padding:7px 11px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel)">
-    </div>
-    <div class="pb tight"><div class="tw"><table class="t-bus">
-      <thead><tr><th>Bunk</th><th>Owner</th><th class="r">Staff</th><th class="r">Days</th>
-        <th>Last used</th><th>Status</th><th class="r">Actions</th></tr></thead>
-      <tbody id="btbody">${rowsBusinesses(data.businesses)}</tbody>
-    </table></div></div>
+  <div class="pagehead">
+    <div><h1>Bunks</h1><p>${data.businesses.length} bunk${data.businesses.length === 1 ? '' : 's'}${off ? ` · ${off} switched off` : ''}</p></div>
+    <span class="grow"></span>
+    <button class="btn" data-act="gonew">${ico('plus')} Add a new bunk</button>
   </div>
-
-  <div class="note">
-    Disabling a business shuts the whole bunk — owner, manager and operator all lose access until you
-    enable it again. Nothing is deleted and no figure changes; they simply cannot sign in to it. That is
-    what to use when an invoice goes unpaid.
-  </div>
-
-  <div id="nb_out"></div>`;
+  <label class="searchbox">${ico('search')}
+    <input type="search" id="bq" placeholder="Find a bunk — type its name, owner or town" aria-label="Find a bunk"></label>
+  <div id="nb_out"></div>
+  <div class="blist cards" id="btbody">${rowsBusinesses(data.businesses)}</div>
+  <div class="note">${ico('info')}<span><b>Switch off</b> closes the whole bunk: owner, manager and operator cannot
+    sign in until you switch it on again. Nothing is deleted and no figure changes. Use it when a bill is unpaid.</span></div>`;
 }
 
 function rowsBusinesses(list) {
-  if (!list.length) return `<tr><td colspan="7" class="empty">No businesses match.</td></tr>`;
-  return list.map(b => `<tr>
-    <td><div class="name">${esc(b.name)}</div>
-        <div class="sub">${esc([b.brand, b.place].filter(Boolean).join(' · ') || '—')}</div></td>
-    <td><div>${esc(b.owner_name || '—')}</div><div class="sub">${esc(b.owner_email || 'no owner')}</div></td>
-    <td class="r num">${b.staff_count ?? 0}</td>
-    <td class="r num">${b.days_recorded ?? 0}</td>
-    <td class="sub">${ago(b.last_activity)}</td>
-    <td>${b.disabled
-          ? '<span class="pill bad">disabled</span>'
-          : b.owner_suspended
-          ? '<span class="pill wr">owner suspended</span>'
-          : (b.days_recorded > 0 ? '<span class="pill ok">active</span>' : '<span class="pill wr">not started</span>')}</td>
-    <td class="r"><div class="acts">
-      <button class="btn ghost sm" data-act="team" data-id="${esc(b.bunk_id)}">Team (${b.staff_count ?? 0})</button>
-      ${b.owner_id ? `<button class="btn ghost sm" data-act="resetpw" data-id="${esc(b.owner_id)}"
-          data-email="${esc(b.owner_email || '')}">Reset password</button>` : ''}
-      <button class="btn ${b.disabled ? '' : 'danger'} sm" data-act="togglebunk"
-        data-id="${esc(b.bunk_id)}" data-name="${esc(b.name)}" data-on="${b.disabled ? '0' : '1'}">
-        ${b.disabled ? 'Enable' : 'Disable'}</button>
-    </div></td></tr>`).join('');
+  if (!list.length) return `<div class="empty big">No bunk matches.</div>`;
+  return list.map(b => bunkCard(b, true)).join('');
 }
 
-/* ---------------------------------------------------------- accounts --- */
+/* -------------------------------------------------------- users ------- */
 function vAccounts() {
   return `
-  <div class="p">
-    <div class="ph"><h2>Accounts</h2><span class="hint">every login on the platform</span>
-      <span class="grow"></span>
-      <input type="search" id="aq" placeholder="Search email or name…" style="padding:7px 11px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel)">
-    </div>
-    <div class="pb tight"><div class="tw"><table class="t-acct">
-      <thead><tr><th>Account</th><th>Bunks</th><th>Added</th><th>Last sign-in</th>
-        <th>Status</th><th class="r">Actions</th></tr></thead>
-      <tbody id="atbody">${rowsAccounts(data.accounts)}</tbody>
-    </table></div></div>
+  <div class="pagehead">
+    <div><h1>Users</h1><p>Everyone who can sign in to BunkSoft</p></div>
   </div>
+  <label class="searchbox">${ico('search')}
+    <input type="search" id="aq" placeholder="Find a person — type their name or email" aria-label="Find a person"></label>
+  <div class="blist cards" id="atbody">${rowsAccounts(data.accounts)}</div>
 
-  <div class="p">
-    <div class="ph"><h2>Add a login on its own</h2>
-      <span class="hint">for staff you will attach to a bunk afterwards</span></div>
-    <div class="pb">
-      <div class="fr">
-        <label class="f"><span>Name</span><input type="text" id="nl_name" placeholder="M Raja"></label>
-        <label class="f"><span>Email — their username</span><input type="email" id="nl_email"
-          inputmode="email" autocapitalize="none" spellcheck="false" placeholder="raja@example.com"></label>
-        <label class="f"><span>Password</span><input type="text" id="nl_pass" spellcheck="false"
+  <section class="p">
+    <div class="ph"><h2>Add a login</h2><span class="hint">for a worker — pick the bunk now, or later</span></div>
+    <div class="pb two">
+      <label class="f"><span>Name</span><input type="text" id="nl_name" placeholder="e.g. M Raja"></label>
+      <label class="f"><span>Email — their username <b class="req">*</b></span><input type="email" id="nl_email"
+        inputmode="email" autocapitalize="none" spellcheck="false" placeholder="e.g. raja@example.com"></label>
+      <label class="f"><span>Bunk</span><select id="nl_bunk">
+        <option value="">Not yet</option>
+        ${data.businesses.map(b => `<option value="${esc(b.bunk_id)}">${esc(b.name)}</option>`).join('')}
+      </select></label>
+      <label class="f"><span>Job at that bunk</span><select id="nl_role">
+        <option value="operator">Operator — enters sales and stock</option>
+        <option value="manager">Manager — also changes rates and setup</option>
+        <option value="owner">Owner — full control</option>
+      </select></label>
+      <div class="pwrow span2">
+        <label class="f"><span>Password</span><input type="text" id="nl_pass" class="pw" spellcheck="false"
           value="${esc(suggestPassword())}"></label>
-        <label class="f"><span>Attach to a bunk</span><select id="nl_bunk">
-          <option value="">— not yet —</option>
-          ${data.businesses.map(b => `<option value="${esc(b.bunk_id)}">${esc(b.name)}</option>`).join('')}
-        </select></label>
-        <label class="f"><span>Role on that bunk</span><select id="nl_role">
-          <option value="operator">Operator</option>
-          <option value="manager">Manager</option>
-          <option value="owner">Owner</option>
-        </select></label>
-        <div class="row" style="align-items:flex-end">
-          <button class="btn ghost" data-act="regen2">New password</button>
-          <button class="btn" data-act="createlogin">Create the login</button>
-        </div>
+        <button class="btn ghost" data-act="regen2">Make another</button>
+        <button class="btn" data-act="createlogin">${ico('check')} Create the login</button>
       </div>
-      <div id="nl_out" style="margin-top:14px"></div>
     </div>
-  </div>`;
+    <div class="pb" style="padding-top:0"><div id="nl_out"></div></div>
+  </section>`;
 }
 
 function rowsAccounts(list) {
-  if (!list.length) return `<tr><td colspan="6" class="empty">No accounts match.</td></tr>`;
+  if (!list.length) return `<div class="empty big">Nobody matches.</div>`;
   return list.map(a => {
     const bunks = Array.isArray(a.bunks) ? a.bunks : [];
-    return `<tr>
-    <td><div class="name">${esc(a.full_name || '—')}</div><div class="sub">${esc(a.email || '')}</div></td>
-    <td>${bunks.length
-          ? bunks.map(b => `<div class="sub">${esc(b.name)} · <b>${esc(b.role)}</b></div>`).join('')
-          : '<span class="pill wr">no bunk</span>'}</td>
-    <td class="sub">${dmy(a.created_at)}</td>
-    <td class="sub">${ago(a.last_sign_in_at)}</td>
-    <td>${a.is_admin ? '<span class="pill ac">administrator</span> ' : ''}
-        ${a.suspended ? '<span class="pill bad">suspended</span>'
-          : a.confirmed ? '<span class="pill ok">active</span>' : '<span class="pill wr">unconfirmed</span>'}</td>
-    <td class="r"><div class="acts">
-      <button class="btn ghost sm" data-act="resetpw" data-id="${esc(a.user_id)}" data-email="${esc(a.email || '')}">Reset password</button>
-      <button class="btn ghost sm" data-act="attach" data-id="${esc(a.user_id)}" data-email="${esc(a.email || '')}">Bunks</button>
+    const status = a.suspended ? '<span class="pill bad">Blocked</span>'
+      : a.confirmed ? '<span class="pill ok">Can sign in</span>' : '<span class="pill wr">Not confirmed</span>';
+    return `<div class="bcard${a.suspended ? ' off' : ''}">
+    <div class="av person">${esc(initials(a.full_name || a.email))}</div>
+    <div class="bmain">
+      <div class="bname">${esc(a.full_name || '—')}${a.is_admin ? ' <span class="pill ac">admin</span>' : ''}</div>
+      <div class="bsub">${esc(a.email || '')}</div>
+      <div class="bmeta">${bunks.length
+          ? bunks.map(b => `${esc(b.name)} · <b>${esc(b.role)}</b>`).join(' &nbsp;|&nbsp; ')
+          : 'Not on any bunk yet'} · ${a.last_sign_in_at ? 'last signed in ' + ago(a.last_sign_in_at) : 'never signed in yet'}</div>
+    </div>
+    ${status}
+    <div class="bacts">
+      <button class="btn ghost" data-act="resetpw" data-id="${esc(a.user_id)}" data-email="${esc(a.email || '')}">${ico('key')} Password</button>
+      <button class="btn ghost" data-act="attach" data-id="${esc(a.user_id)}" data-email="${esc(a.email || '')}">Bunks</button>
       ${a.user_id === me.user_id ? '' : `
-        <button class="btn ghost sm" data-act="suspend" data-id="${esc(a.user_id)}"
-          data-email="${esc(a.email || '')}" data-on="${a.suspended ? '0' : '1'}">
-          ${a.suspended ? 'Reactivate' : 'Suspend'}</button>
-        <button class="btn danger sm" data-act="delacct" data-id="${esc(a.user_id)}" data-email="${esc(a.email || '')}">Delete</button>`}
-    </div></td></tr>`;
+        <button class="btn ghost" data-act="suspend" data-id="${esc(a.user_id)}"
+          data-email="${esc(a.email || '')}" data-on="${a.suspended ? '0' : '1'}">${a.suspended ? 'Unblock' : 'Block'}</button>
+        <button class="btn danger-ghost" data-act="delacct" data-id="${esc(a.user_id)}" data-email="${esc(a.email || '')}">Delete</button>`}
+    </div></div>`;
   }).join('');
 }
 
-/* ------------------------------------------------------------ admins --- */
+/* ------------------------------------------------------- admins ------- */
 function vAdmins() {
   const admins = data.accounts.filter(a => a.is_admin);
   return `
-  <div class="p">
-    <div class="ph"><h2>Administrators</h2><span class="hint">Subsel staff who can use this console</span></div>
-    <div class="pb tight"><div class="tw"><table>
-      <thead><tr><th>Name</th><th>Email</th><th>Last sign-in</th><th class="r">Actions</th></tr></thead>
-      <tbody>${admins.map(a => `<tr>
-        <td><div class="name">${esc(a.full_name || '—')}</div></td>
-        <td class="sub">${esc(a.email || '')}${a.user_id === me.user_id ? ' <span class="pill ac">you</span>' : ''}</td>
-        <td class="sub">${ago(a.last_sign_in_at)}</td>
-        <td class="r"><div class="acts">${a.user_id === me.user_id
-          ? '<span class="sub">you cannot revoke your own access</span>'
-          : `<button class="btn danger sm" data-act="revokeadmin" data-id="${esc(a.user_id)}"
-               data-email="${esc(a.email || '')}">Revoke access</button>`}</div></td>
-      </tr>`).join('') || `<tr><td colspan="4" class="empty">No administrators.</td></tr>`}
-      </tbody></table></div></div>
-  </div>
+  <div class="pagehead"><div><h1>Admins</h1><p>Subsel staff who can open this console</p></div></div>
+  <div class="blist cards">${admins.map(a => `<div class="bcard">
+      <div class="av person">${esc(initials(a.full_name || a.email))}</div>
+      <div class="bmain"><div class="bname">${esc(a.full_name || '—')}${a.user_id === me.user_id ? ' <span class="pill ac">you</span>' : ''}</div>
+        <div class="bsub">${esc(a.email || '')} · last signed in ${ago(a.last_sign_in_at)}</div></div>
+      <div class="bacts">${a.user_id === me.user_id
+        ? '<span class="sub">You cannot remove yourself</span>'
+        : `<button class="btn danger-ghost" data-act="revokeadmin" data-id="${esc(a.user_id)}"
+             data-email="${esc(a.email || '')}">Remove admin</button>`}</div>
+    </div>`).join('') || `<div class="empty big">No admins.</div>`}</div>
 
-  <div class="p">
-    <div class="ph"><h2>Grant administrator access</h2>
-      <span class="hint">the login must exist first</span></div>
-    <div class="pb">
-      <div class="fr" style="max-width:720px">
-        <label class="f"><span>Email of an existing BunkSoft login</span>
-          <input type="email" id="ga_email" inputmode="email" autocapitalize="none" spellcheck="false"
-            placeholder="colleague@subsel.in"></label>
-        <label class="f"><span>Note <i class="sub">(optional)</i></span>
-          <input type="text" id="ga_note" placeholder="support desk"></label>
-        <button class="btn" data-act="grantadmin">Grant access</button>
-      </div>
-      <div class="note warn" style="margin-top:14px">
-        An administrator can create, suspend and delete every account on the platform, and read the
-        audit trail. Grant it only to Subsel staff. They still cannot read any bunk's trading figures.
-      </div>
+  <section class="p">
+    <div class="ph"><h2>Make someone an admin</h2><span class="hint">they need a BunkSoft login first</span></div>
+    <div class="pb two">
+      <label class="f"><span>Their email</span>
+        <input type="email" id="ga_email" inputmode="email" autocapitalize="none" spellcheck="false"
+          placeholder="e.g. colleague@subsel.in"></label>
+      <label class="f"><span>Note</span><input type="text" id="ga_note" placeholder="e.g. support desk"></label>
+      <div class="span2"><button class="btn" data-act="grantadmin">Make admin</button></div>
     </div>
-  </div>
+    <div class="pb" style="padding-top:0"><div class="note warn">${ico('info')}<span>An admin can create, block and delete
+      every login. Give it only to Subsel staff. They still cannot see any bunk's sales.</span></div></div>
+  </section>
 
-  <div class="p">
-    <div class="ph"><h2>Your own password</h2></div>
-    <div class="pb">
-      <div class="fr" style="max-width:540px">
-        <label class="f"><span>New password</span><input type="password" id="mp_pass" autocomplete="new-password"></label>
-        <label class="f"><span>Type it again</span><input type="password" id="mp_pass2" autocomplete="new-password"></label>
-        <button class="btn" data-act="mypassword">Change it</button>
-      </div>
-      <div class="sub" style="margin-top:8px">One administrator cannot change another's password — each of you sets your own.</div>
+  <section class="p">
+    <div class="ph"><h2>Change your own password</h2></div>
+    <div class="pb two">
+      <label class="f"><span>New password</span><input type="password" id="mp_pass" autocomplete="new-password"></label>
+      <label class="f"><span>Type it again</span><input type="password" id="mp_pass2" autocomplete="new-password"></label>
+      <div class="span2"><button class="btn" data-act="mypassword">Change my password</button></div>
     </div>
-  </div>`;
+  </section>`;
 }
 
-/* ---------------------------------------------------------- activity --- */
+/* ------------------------------------------------------ history ------- */
 const ACTION_LABEL = {
   create_business: 'Created business', create_login: 'Created login', create_staff: 'Created staff login',
   set_password: 'Reset password', suspend: 'Suspended', reactivate: 'Reactivated',
@@ -570,20 +643,18 @@ const ACTION_LABEL = {
 };
 function vActivity() {
   return `
-  <div class="p">
-    <div class="ph"><h2>Activity</h2>
-      <span class="hint">every administrative action, newest first — this log cannot be edited or deleted</span></div>
-    <div class="pb tight"><div class="tw"><table class="t-audit">
-      <thead><tr><th>When</th><th>Administrator</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+  <div class="pagehead"><div><h1>History</h1>
+    <p>Everything done in this console, newest first. This log cannot be edited or deleted.</p></div></div>
+  <section class="p"><div class="tw"><table class="t-audit">
+      <thead><tr><th>When</th><th>Who</th><th>What</th><th>For</th><th>Detail</th></tr></thead>
       <tbody>${data.audit.map(r => `<tr>
         <td class="sub" title="${esc(r.at || '')}">${ago(r.at)}</td>
         <td class="sub">${esc(r.actor_email || '—')}</td>
         <td><b>${esc(ACTION_LABEL[r.action] || r.action)}</b></td>
-        <td class="sub">${esc(r.target || '—')}</td>
-        <td class="sub mono" style="font-size:11.5px">${esc(detailLine(r.detail))}</td>
-      </tr>`).join('') || `<tr><td colspan="5" class="empty">Nothing recorded yet.</td></tr>`}
-      </tbody></table></div></div>
-  </div>`;
+        <td>${esc(r.target || '—')}</td>
+        <td class="sub mono">${esc(detailLine(r.detail))}</td>
+      </tr>`).join('') || `<tr><td colspan="5" class="empty">Nothing yet.</td></tr>`}
+      </tbody></table></div></section>`;
 }
 function detailLine(d) {
   if (!d || typeof d !== 'object') return '';
@@ -597,9 +668,9 @@ function modal(title, body, onOpen) {
   /* A modal opened from inside another one would otherwise strand the first
      Escape handler on window, and every modal after it would add one more. */
   if (modal._esc) removeEventListener('keydown', modal._esc);
-  layer.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+  layer.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <div class="ph"><h2>${esc(title)}</h2><span class="grow"></span>
-      <button class="btn ghost sm" data-act="closemodal">Close</button></div>
+      <button class="btn ghost" data-act="closemodal">Close</button></div>
     <div class="pb">${body}</div></div>`;
   layer.onclick = e => { if (e.target === layer) closeModal(); };
   const esckey = e => { if (e.key === 'Escape') closeModal(); };
@@ -622,91 +693,101 @@ function modalTeam(bunkId) {
     .filter(a => (a.bunks || []).some(x => x.bunk_id === bunkId))
     .map(a => ({ ...a, role: (a.bunks || []).find(x => x.bunk_id === bunkId).role }));
   modal(b.name + ' — team', `
-    <div class="tw"><table>
-      <thead><tr><th>Person</th><th>Role</th><th class="r"></th></tr></thead>
-      <tbody>${team.map(t => `<tr>
-        <td><div class="name">${esc(t.full_name || '—')}</div><div class="sub">${esc(t.email)}</div></td>
-        <td><select data-role-for="${esc(t.user_id)}">
+    <div class="mlist">${team.map(t => `<div class="mrow">
+        <div class="av person sm">${esc(initials(t.full_name || t.email))}</div>
+        <div class="bmain"><div class="bname">${esc(t.full_name || '—')}</div><div class="bsub">${esc(t.email)}</div></div>
+        <select data-role-for="${esc(t.user_id)}" aria-label="Job of ${esc(t.full_name || t.email)}">
           ${['operator','manager','owner'].map(r =>
-            `<option value="${r}"${r === t.role ? ' selected' : ''}>${r}</option>`).join('')}
-        </select></td>
-        <td class="r"><div class="acts">
-          <button class="btn ghost sm" data-act="saverole" data-bunk="${esc(bunkId)}" data-id="${esc(t.user_id)}">Save</button>
-          <button class="btn danger sm" data-act="unassign" data-bunk="${esc(bunkId)}" data-id="${esc(t.user_id)}"
-            data-email="${esc(t.email)}">Remove</button>
-        </div></td></tr>`).join('') || `<tr><td colspan="3" class="empty">Nobody is attached to this bunk.</td></tr>`}
-      </tbody></table></div>
-    <div class="row">
-      <button class="btn" data-act="addstaff" data-id="${esc(bunkId)}">Add someone to this bunk</button>
-    </div>
-    <div class="note">Removing someone takes away their access to this bunk. Their login stays, so they can
-      still be attached to another bunk.</div>`);
+            `<option value="${r}"${r === t.role ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}
+        </select>
+        <button class="btn ghost" data-act="saverole" data-bunk="${esc(bunkId)}" data-id="${esc(t.user_id)}">Save</button>
+        <button class="btn danger-ghost" data-act="unassign" data-bunk="${esc(bunkId)}" data-id="${esc(t.user_id)}"
+          data-email="${esc(t.email)}">Remove</button>
+      </div>`).join('') || `<div class="empty">Nobody is on this bunk yet.</div>`}</div>
+    <button class="btn big wide" data-act="addstaff" data-id="${esc(bunkId)}">${ico('plus')} Add a worker to this bunk</button>
+    <div class="note">${ico('info')}<span>Remove only takes them off this bunk. Their login stays, so they can be added to another bunk.</span></div>`);
 }
 
 function modalAddStaff(bunkId) {
   const b = data.businesses.find(x => x.bunk_id === bunkId);
   if (!b) return;
-  modal('Add staff to ' + b.name, `
-    <label class="f"><span>Name</span><input type="text" id="as_name" placeholder="M Raja"></label>
-    <label class="f"><span>Email — their username</span><input type="email" id="as_email"
-      inputmode="email" autocapitalize="none" spellcheck="false" placeholder="raja@example.com"></label>
-    <label class="f"><span>Role</span><select id="as_role">
-      <option value="operator">Operator — runs shifts, stock, credit</option>
-      <option value="manager">Manager — also edits rates and setup</option>
+  modal('Add a worker to ' + b.name, `
+    <label class="f"><span>Name</span><input type="text" id="as_name" placeholder="e.g. M Raja"></label>
+    <label class="f"><span>Email — their username <b class="req">*</b></span><input type="email" id="as_email"
+      inputmode="email" autocapitalize="none" spellcheck="false" placeholder="e.g. raja@example.com"></label>
+    <label class="f"><span>Job</span><select id="as_role">
+      <option value="operator">Operator — enters sales, stock and credit</option>
+      <option value="manager">Manager — also changes rates and setup</option>
       <option value="owner">Owner — full control of this bunk</option>
     </select></label>
     <div class="pwrow">
-      <label class="f"><span>Password to hand over</span>
-        <input type="text" id="as_pass" spellcheck="false" value="${esc(suggestPassword())}"></label>
-      <button class="btn ghost" data-act="regen3">New password</button>
-      <button class="btn" data-act="dostaff" data-bunk="${esc(bunkId)}">Create the login</button>
+      <label class="f"><span>Password</span>
+        <input type="text" id="as_pass" class="pw" spellcheck="false" value="${esc(suggestPassword())}"></label>
+      <button class="btn ghost" data-act="regen3">Make another</button>
     </div>
+    <button class="btn big wide" data-act="dostaff" data-bunk="${esc(bunkId)}">${ico('check')} Create the login</button>
     <div id="as_out"></div>`);
 }
 
 function modalResetPw(userId, email) {
-  modal('Reset password', `
-    <p class="authsub">A new password for <b>${esc(email)}</b>. The old one stops working at once,
-      and any device already signed in stays signed in until its session expires.</p>
+  modal('New password', `
+    <p class="msub">For <b>${esc(email)}</b>. The old password stops working at once.</p>
     <div class="pwrow">
       <label class="f"><span>New password</span>
-        <input type="text" id="rp_pass" spellcheck="false" value="${esc(suggestPassword())}"></label>
-      <button class="btn ghost" data-act="regen4">Another</button>
-      <button class="btn" data-act="doreset" data-id="${esc(userId)}" data-email="${esc(email)}">Set it</button>
+        <input type="text" id="rp_pass" class="pw" spellcheck="false" value="${esc(suggestPassword())}"></label>
+      <button class="btn ghost" data-act="regen4">Make another</button>
     </div>
+    <button class="btn big wide" data-act="doreset" data-id="${esc(userId)}" data-email="${esc(email)}">${ico('check')} Save the new password</button>
     <div id="rp_out"></div>`);
 }
 
 function modalAttach(userId, email) {
   const acct = data.accounts.find(a => a.user_id === userId);
   const has = new Set((acct?.bunks || []).map(b => b.bunk_id));
-  modal('Bunk access for ' + email, `
-    <div class="tw"><table>
-      <thead><tr><th>Bunk</th><th>Access</th><th class="r"></th></tr></thead>
-      <tbody>${data.businesses.map(b => {
+  modal('Bunks for ' + email, `
+    <p class="msub">Pick a job at each bunk this person works at, then press Save on that line.</p>
+    <div class="mlist">${data.businesses.map(b => {
         const cur = (acct?.bunks || []).find(x => x.bunk_id === b.bunk_id);
-        return `<tr>
-          <td><div class="name">${esc(b.name)}</div><div class="sub">${esc(b.place || '')}</div></td>
-          <td><select data-att-for="${esc(b.bunk_id)}">
-            <option value=""${cur ? '' : ' selected'}>— none —</option>
+        return `<div class="mrow">
+          <div class="bmain"><div class="bname">${esc(b.name)}</div><div class="bsub">${esc(b.place || '')}</div></div>
+          <select data-att-for="${esc(b.bunk_id)}" aria-label="Job at ${esc(b.name)}">
+            <option value=""${cur ? '' : ' selected'}>Not on this bunk</option>
             ${['operator','manager','owner'].map(r =>
-              `<option value="${r}"${cur && cur.role === r ? ' selected' : ''}>${r}</option>`).join('')}
-          </select></td>
-          <td class="r"><button class="btn ghost sm" data-act="doattach" data-bunk="${esc(b.bunk_id)}"
-            data-id="${esc(userId)}">Apply</button></td></tr>`;
-      }).join('') || `<tr><td colspan="3" class="empty">No businesses yet.</td></tr>`}
-      </tbody></table></div>
-    ${has.size ? '' : '<div class="note">This login is not attached to any bunk, so the app will tell them to contact their administrator.</div>'}`);
+              `<option value="${r}"${cur && cur.role === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}
+          </select>
+          <button class="btn ghost" data-act="doattach" data-bunk="${esc(b.bunk_id)}"
+            data-id="${esc(userId)}">Save</button></div>`;
+      }).join('') || `<div class="empty">No bunks yet.</div>`}</div>
+    ${has.size ? '' : `<div class="note warn">${ico('info')}<span>This person is not on any bunk yet, so the app will ask them to contact you.</span></div>`}`);
+}
+
+/* Home → Add a worker: which bunk first, then the usual form. */
+function modalPickBunk() {
+  if (!data.businesses.length) return toast('Add a bunk first — a worker belongs to a bunk.', true);
+  modal('Add a worker', `
+    <label class="f"><span>Which bunk will they work at?</span><select id="pk_bunk">
+      ${data.businesses.map(b => `<option value="${esc(b.bunk_id)}">${esc(b.name)}${b.place ? ' — ' + esc(b.place) : ''}</option>`).join('')}
+    </select></label>
+    <button class="btn big wide" data-act="pickworker">Next ${ico('next')}</button>`);
+}
+/* Home → Forgot password: whose, then the usual form. */
+function modalPickUser() {
+  const list = data.accounts.slice().sort((a, b) => String(a.full_name || a.email).localeCompare(String(b.full_name || b.email)));
+  modal('Forgot password', `
+    <label class="f"><span>Whose password?</span><select id="pk_user">
+      ${list.map(a => `<option value="${esc(a.user_id)}" data-email="${esc(a.email || '')}">${esc(a.full_name || a.email)}${a.full_name ? ' — ' + esc(a.email) : ''}</option>`).join('')}
+    </select></label>
+    <button class="btn big wide" data-act="pickpw">Next ${ico('next')}</button>`);
 }
 
 function modalConfirm(title, bodyHtml, confirmLabel, expected, onConfirm) {
   modal(title, `
     ${bodyHtml}
-    <label class="f"><span>Type <code>${esc(expected)}</code> to confirm</span>
+    <label class="f"><span>To be sure, type <code>${esc(expected)}</code> here</span>
       <input type="text" id="cf_txt" spellcheck="false" autocomplete="off"></label>
-    <div class="row">
-      <button class="btn ghost" data-act="closemodal">Cancel</button>
-      <button class="btn danger" id="cf_do">${esc(confirmLabel)}</button>
+    <div class="mfoot">
+      <button class="btn ghost big" data-act="closemodal">Cancel</button>
+      <button class="btn danger big" id="cf_do">${esc(confirmLabel)}</button>
     </div>`, () => {
     $('#cf_do').onclick = () => {
       const typed = $('#cf_txt').value.trim();
@@ -719,8 +800,18 @@ function modalConfirm(title, bodyHtml, confirmLabel, expected, onConfirm) {
 }
 
 /* ================================ wiring ================================ */
+/* What was typed into a form, so a refusal (a short password, an email in
+   use) does not wipe it when the screen is drawn again. Kept until the next
+   successful create, never stored anywhere. */
+let draft = {};
+function keepDraft(prefix) {
+  $$(`[id^="${prefix}"]`).forEach(e => { if ('value' in e) draft[e.id] = e.value; });
+}
+function restoreDraft() {
+  Object.entries(draft).forEach(([id, v]) => { const e = document.getElementById(id); if (e && 'value' in e) e.value = v; });
+}
 function wire() {
-  $$('[data-tab]').forEach(el => el.onclick = () => { tab = el.dataset.tab; render(); });
+  $$('[data-tab]').forEach(el => el.onclick = () => { tab = el.dataset.tab; draft = {}; render(); scrollTo(0, 0); });
 
   const bq = $('#bq');
   if (bq) bq.oninput = () => {
@@ -750,9 +841,28 @@ function handle(action, el) {
     regen3: () => { $('#as_pass').value = suggestPassword(); },
     regen4: () => { $('#rp_pass').value = suggestPassword(); },
 
+    /* ---- screens and pickers (no data changes) ---- */
+    gonew: () => { tab = 'new'; doneCard = null; draft = {}; render(); scrollTo(0, 0); },
+    donehome: () => { tab = 'overview'; doneCard = null; render(); scrollTo(0, 0); },
+    goworker: modalPickBunk,
+    gopassword: modalPickUser,
+    pickworker: () => { const id = $('#pk_bunk')?.value; if (id) modalAddStaff(id); },
+    pickpw: () => { const o = $('#pk_user')?.selectedOptions[0]; if (o) modalResetPw(o.value, o.dataset.email); },
+    pickbrand: () => {
+      $('#nb_brand').value = el.dataset.v;
+      $$('.chip').forEach(c => c.setAttribute('aria-pressed', String(c === el)));
+    },
+    printhand: () => { document.body.classList.add('printing-handover'); print();
+      setTimeout(() => document.body.classList.remove('printing-handover'), 500); },
+    openbunk: () => {
+      const b = data.businesses.find(x => x.bunk_id === el.dataset.id); tab = 'business'; render();
+      const q = $('#bq'); if (b && q) { q.value = b.name; q.oninput(); }
+    },
+
     /* ---- create a whole business ---- */
     createbusiness: () => {
       const v = id => ($('#' + id)?.value || '').trim();
+      keepDraft('nb_');
       const bunk = v('nb_bunk'), email = v('nb_email'), pass = $('#nb_pass').value;
       if (!bunk) return toast('Give the bunk a name.', true);
       if (!email) return toast("Enter the owner's email — that is their username.", true);
@@ -762,17 +872,18 @@ function handle(action, el) {
           p_owner_name: v('nb_name') || null, p_brand: v('nb_brand') || null,
           p_place: v('nb_place') || null, p_phone: v('nb_phone') || null, p_seed: true
         });
-        pendingHandover = {
-          into: 'nb_out',
-          title: 'Hand these over to ' + (v('nb_name') || bunk),
+        doneCard = {
+          bunk: res.bunk || bunk, owner: v('nb_name'),
           rows: [['Bunk', res.bunk], ['Sign in at', new URL('../', location.href).href],
                  ['Username', res.email], ['Password', pass]]
         };
-      }, 'Business created.');
+        tab = 'done'; draft = {};
+      }, 'Bunk created.');
     },
 
     /* ---- create a standalone login ---- */
     createlogin: () => {
+      keepDraft('nl_');
       const name = ($('#nl_name')?.value || '').trim();
       const email = ($('#nl_email')?.value || '').trim();
       const pass = $('#nl_pass').value;
@@ -789,6 +900,7 @@ function handle(action, el) {
             p_email: email, p_password: pass, p_full_name: name || null, p_phone: null
           });
         }
+        draft = {};
         pendingHandover = {
           into: 'nl_out',
           title: 'Hand these over to ' + (name || email),
@@ -849,27 +961,27 @@ function handle(action, el) {
     togglebunk: () => {
       const off = el.dataset.on === '1', id = el.dataset.id, name = el.dataset.name;
       return act(() => rpc('admin_set_bunk_disabled', { p_bunk: id, p_disabled: off }),
-        off ? name + ' disabled — nobody on that bunk can sign in to it now.'
-            : name + ' enabled — the bunk is live again.');
+        off ? name + ' switched off — nobody on that bunk can sign in now.'
+            : name + ' switched on — the bunk is working again.');
     },
 
     /* ---- suspend, delete ---- */
     suspend: () => {
       const on = el.dataset.on === '1', email = el.dataset.email, id = el.dataset.id;
       if (!on) return act(() => rpc('admin_set_suspended', { p_user: id, p_suspended: false }),
-        email + ' can sign in again.');
-      return modalConfirm('Suspend ' + email,
-        `<div class="note warn">They will not be able to sign in. Every record stays exactly as it is,
-          and you can reactivate the account at any time.</div>`,
-        'Suspend the account', email,
-        () => act(() => rpc('admin_set_suspended', { p_user: id, p_suspended: true }), email + ' suspended.'));
+        email + ' unblocked — they can sign in again.');
+      return modalConfirm('Block ' + email,
+        `<div class="note warn">${ico('info')}<span>They will not be able to sign in. Every record stays exactly as it is,
+          and you can unblock them at any time.</span></div>`,
+        'Block the login', email,
+        () => act(() => rpc('admin_set_suspended', { p_user: id, p_suspended: true }), email + ' blocked.'));
     },
     delacct: () => {
       const email = el.dataset.email, id = el.dataset.id;
       modalConfirm('Delete ' + email,
-        `<div class="note bad">This removes the login for good. The bunk and its records survive, but
-          this person loses access and the account cannot be recovered. Suspending is usually what you want.</div>`,
-        'Delete the account', email,
+        `<div class="note bad">${ico('info')}<span>This removes the login for good. The bunk and its records stay, but
+          this person loses access and the login cannot be brought back. <b>Block</b> is usually what you want.</span></div>`,
+        'Delete the login', email,
         typed => act(() => rpc('admin_delete_account', { p_user: id, p_confirm_email: typed }), 'Account deleted.'));
     },
     /* ---- membership ---- */
@@ -898,19 +1010,19 @@ function handle(action, el) {
     grantadmin: () => {
       const email = ($('#ga_email')?.value || '').trim();
       if (!email) return toast('Enter the email of an existing login.', true);
-      return modalConfirm('Grant administrator access',
-        `<div class="note warn">${esc(email)} will be able to create, suspend and delete every account
-          on the platform. Only grant this to Subsel staff.</div>`,
-        'Grant it', email,
+      return modalConfirm('Make ' + email + ' an admin',
+        `<div class="note warn">${ico('info')}<span>${esc(email)} will be able to create, block and delete every login.
+          Only for Subsel staff.</span></div>`,
+        'Make admin', email,
         () => act(() => rpc('admin_grant_admin', { p_email: email, p_note: ($('#ga_note')?.value || '').trim() || null }),
           email + ' is now an administrator.'));
     },
     revokeadmin: () => {
       const email = el.dataset.email, id = el.dataset.id;
-      modalConfirm('Revoke administrator access',
-        `<div class="note warn">${esc(email)} keeps their login but loses this console.</div>`,
-        'Revoke it', email,
-        () => act(() => rpc('admin_revoke_admin', { p_user: id }), 'Administrator access revoked.'));
+      modalConfirm('Remove ' + email + ' as admin',
+        `<div class="note warn">${ico('info')}<span>${esc(email)} keeps their login but can no longer open this console.</span></div>`,
+        'Remove admin', email,
+        () => act(() => rpc('admin_revoke_admin', { p_user: id }), 'Admin removed.'));
     }
   };
   const fn = H[action];

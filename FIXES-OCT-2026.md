@@ -839,3 +839,30 @@ and adds what this needs.
   takes the pieces out of stock — refused once they have been sold.
 - `add_oil_stock()` now takes the rate and supplier bill; `remove_oil_stock()`
   is new. 63 SQL checks, 88 browser checks.
+
+---
+
+## Round 12 — 9 December 2026 (v1.7.0) — admin console redesign
+
+The client asked for an admin console that someone with little computer
+experience can use. Only the interface changed: every database call, check and
+permission is exactly as before. No SQL to run.
+
+- **Home** asks "What do you want to do?" with four big buttons: Add a new
+  bunk, Add a worker, Forgot password, Switch a bunk off or on. Under them,
+  three numbers (bunks, used this week, need a look) and the newest bunks.
+- **Add a new bunk** is its own screen in three numbered parts (the bunk, the
+  owner, their password), with one-tap oil company buttons. What was typed is
+  kept if the create is refused.
+- **Ready screen** after creating: the login details large, with **Send on
+  WhatsApp**, **Copy** and **Print**, and a reminder that the password is shown
+  only once. The same buttons appear on every login card (worker, new password).
+- **Bunks** and **Users** are cards, not wide tables, with a large search box
+  and plain status words: Working, Not started yet, Not used for N days,
+  Switched off, Blocked. Plain words throughout: Switch off/on (was
+  Disable/Enable), Block/Unblock (was Suspend/Reactivate), Admins, History.
+- **Add a worker** and **Forgot password** from Home first ask which bunk or
+  which person, then open the usual form.
+- Larger type (16–18 px), 48–58 px buttons and fields, simpler dialogs; on a
+  phone the four jobs stack and the cards drop the wide columns.
+- `test/admin-e2e.mjs` follows the new screens and words: 76 checks pass.

@@ -2,6 +2,9 @@
    BunkSoft Admin Console — standalone styling.
    Subsel Tech Solutions Pvt Ltd
 
+   December 2026: redesigned for people who rarely use a computer — larger
+   type and buttons, cards instead of wide tables, one job per screen.
+
    Deliberately not app.css. The console is a different tool for a different
    person, and it should never be possible to mistake one for the other: the
    bunk app is navy and blue, this is graphite and teal. Keeping the
@@ -52,216 +55,306 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--fb);font-size:14px;line-height:1.5;
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--fb);font-size:16px;line-height:1.5;
   -webkit-text-size-adjust:100%}
-h1,h2,h3{margin:0;font-family:var(--fd);font-weight:600;letter-spacing:-.01em;text-wrap:balance}
+h1,h2,h3{margin:0;font-family:var(--fd);font-weight:700;letter-spacing:-.01em;text-wrap:balance}
+p{margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
-:focus-visible{outline:2px solid var(--accent-2);outline-offset:2px}
+:focus-visible{outline:3px solid var(--accent-2);outline-offset:2px}
 .num{font-family:var(--fm);font-variant-numeric:tabular-nums;font-weight:500}
 code,.mono{font-family:var(--fm)}
+.ico{width:20px;height:20px;flex:none}
+.req{color:var(--bad);font-weight:800}
+.grow{flex:1}
+.sub{font-size:14px;color:var(--ink-3)}
 
-/* ---------- top chrome ---------- */
-.abar{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
-  padding:10px 18px;background:var(--chrome);color:#EAF2F8;box-shadow:0 1px 0 rgba(255,255,255,.07)}
-.abrand{display:flex;align-items:center;gap:10px;flex:none}
-.amark{width:32px;height:32px;border-radius:9px;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none}
-.amark svg{width:19px;height:19px}
-.atitle{font-family:var(--fd);font-size:17px;font-weight:600;letter-spacing:-.02em;white-space:nowrap}
+/* ---------- top bar ---------- */
+.abar{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:18px;flex-wrap:wrap;
+  padding:0 28px;min-height:70px;background:var(--chrome);color:#EAF2F8;box-shadow:0 1px 0 rgba(255,255,255,.07)}
+.abrand{display:flex;align-items:center;gap:11px;flex:none}
+.amark{width:40px;height:40px;border-radius:11px;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none}
+.amark svg{width:23px;height:23px}
+.atitle{font-family:var(--fd);font-size:20px;font-weight:700;letter-spacing:-.02em;white-space:nowrap}
 .atitle i{font-style:normal;color:#5FD6D4}
-.atitle b{font-weight:600;color:#93A6B6;font-size:13px;letter-spacing:.06em;text-transform:uppercase;margin-left:4px}
-.atabs{display:flex;gap:2px;flex-wrap:wrap}
-.atab{border:0;background:transparent;color:#A9BBCA;padding:7px 12px;border-radius:var(--r-sm);cursor:pointer;
-  font-weight:600;font-size:13.5px;white-space:nowrap}
+.atitle b{font-weight:700;color:#5FD6D4;margin-left:2px}
+.atabs{display:flex;gap:4px;flex-wrap:wrap}
+.atab{border:0;background:transparent;color:#B8C8D6;padding:0 16px;height:44px;border-radius:10px;cursor:pointer;
+  font-weight:700;font-size:15.5px;white-space:nowrap;display:inline-flex;align-items:center;gap:7px}
 .atab:hover{background:rgba(255,255,255,.09);color:#fff}
 .atab[aria-current="true"]{background:var(--accent);color:#fff}
+.atab .cnt{font-size:12px;background:rgba(255,255,255,.16);border-radius:999px;padding:1px 8px}
 .aspacer{flex:1}
-.awho{font-size:12.5px;color:#93A6B6;white-space:nowrap;max-width:36vw;overflow:hidden;text-overflow:ellipsis}
-.abtn{border:1px solid var(--line-2);background:var(--accent);color:#fff;border-color:transparent;
-  padding:7px 13px;border-radius:var(--r-sm);cursor:pointer;font-weight:600;font-size:13px}
+.awho{font-size:15px;color:#B8C8D6;white-space:nowrap;max-width:30vw;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.abtn{border:1px solid transparent;background:var(--accent);color:#fff;padding:0 18px;height:44px;border-radius:10px;
+  cursor:pointer;font-weight:700;font-size:15px}
 .abtn:hover{background:var(--accent-2)}
 .abtn:disabled{opacity:.55;cursor:default}
-.abtn.ghost{background:rgba(255,255,255,.08);color:#D6E3ED;border:1px solid rgba(255,255,255,.14)}
-.abtn.ghost:hover{background:rgba(255,255,255,.16)}
+.abtn.ghost{background:rgba(255,255,255,.07);color:#E3EDF5;border:1px solid rgba(255,255,255,.18)}
+.abtn.ghost:hover{background:rgba(255,255,255,.15)}
+.abtn.icon{width:44px;padding:0;font-size:17px}
 .abar .abtn{flex:none}
 
-.awrap{max-width:1180px;margin:0 auto;padding:20px 18px 40px;display:flex;flex-direction:column;gap:16px}
-.afoot{max-width:1180px;margin:0 auto;padding:0 18px 28px;font-size:11.5px;color:var(--ink-3)}
+.awrap{max-width:1080px;margin:0 auto;padding:34px 28px 48px;display:flex;flex-direction:column;gap:26px}
+.afoot{max-width:1080px;margin:0 auto;padding:0 28px 30px;font-size:13px;color:var(--ink-3)}
 .aidle{color:var(--ink-3)}
 
-/* ---------- panels ---------- */
-.p{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
-.ph{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid var(--line);
-  background:var(--panel-2)}
-.ph h2{font-size:15.5px}
-.ph .hint{font-size:12px;color:var(--ink-3)}
-.ph .grow{flex:1}
-.pb{padding:16px}
-.pb.tight{padding:0}
+/* ---------- page heads ---------- */
+.hero h1{font-size:32px}
+.hero p,.pagehead p{margin-top:6px;font-size:17px;color:var(--ink-2)}
+.pagehead{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.pagehead h1{font-size:29px}
 
-/* ---------- stat row ---------- */
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;box-shadow:var(--shadow)}
-.stat .k{font-size:11.5px;color:var(--ink-3);text-transform:uppercase;letter-spacing:.05em;font-weight:700}
-.stat .v{font-family:var(--fm);font-size:26px;font-weight:600;margin-top:6px;letter-spacing:-.02em}
-.stat .s{font-size:12px;color:var(--ink-2);margin-top:2px}
+/* ---------- Home: the four big jobs ---------- */
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}
+.tile{display:flex;flex-direction:column;align-items:flex-start;gap:12px;text-align:left;cursor:pointer;
+  background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px 22px;min-height:196px;
+  box-shadow:var(--shadow);transition:transform .12s ease,box-shadow .12s ease,border-color .12s ease}
+.tile:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:0 10px 26px rgba(18,28,40,.10)}
+.tile .tico{width:56px;height:56px;border-radius:15px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent)}
+.tile .tico .ico{width:28px;height:28px}
+.tile .tico.amber{background:var(--warn-soft);color:var(--warn)}
+.tile .tico.red{background:var(--bad-soft);color:var(--bad)}
+.tile .tt{font-family:var(--fd);font-size:21px;font-weight:700;line-height:1.22}
+.tile .ts{font-size:14.5px;color:var(--ink-2);line-height:1.4}
+.tile.main{background:var(--accent);border-color:var(--accent);color:#fff}
+.tile.main .tico{background:rgba(255,255,255,.18);color:#fff}
+.tile.main .ts{color:rgba(255,255,255,.88)}
+.tile.main:hover{background:var(--accent-2)}
+
+/* ---------- numbers ---------- */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px 22px;box-shadow:var(--shadow)}
+.stat .k{font-size:15px;color:var(--ink-2);font-weight:700}
+.stat .v{font-family:var(--fd);font-size:36px;font-weight:700;margin-top:2px;line-height:1.2}
+.stat .s{font-size:14.5px;color:var(--ink-2)}
+.stat.good .v{color:var(--good)}
+.stat.warn{background:var(--warn-soft);border-color:transparent}
+.stat.warn .v,.stat.warn .k,.stat.warn .s{color:var(--warn)}
+
+/* ---------- panels ---------- */
+.p{background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);overflow:hidden}
+.ph{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px 22px;min-height:66px;border-bottom:1px solid var(--line)}
+.ph h2{font-size:20px}
+.ph .hint{font-size:14.5px;color:var(--ink-3)}
+.pb{padding:22px;display:flex;flex-direction:column;gap:18px}
+.pb.tight{padding:0}
+.pb.two{display:grid;grid-template-columns:1fr 1fr;gap:18px 20px}
+.span2{grid-column:1/-1}
+
+/* ---------- bunk and person cards ---------- */
+.blist{display:flex;flex-direction:column}
+.blist.cards{gap:14px}
+.blist.cards .bcard{background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}
+.bcard{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:18px 22px;border-bottom:1px solid var(--line)}
+.blist:not(.cards) .bcard:last-child{border-bottom:0}
+.bcard.off{background:var(--panel-2)}
+.av{width:54px;height:54px;border-radius:15px;background:var(--accent-soft);color:var(--accent);flex:none;
+  display:grid;place-items:center;font-family:var(--fd);font-weight:700;font-size:19px}
+.av.person{border-radius:50%;background:var(--sunk);color:var(--ink-2)}
+.av.sm{width:42px;height:42px;font-size:15px}
+.bcard.off .av{background:var(--sunk);color:var(--ink-3)}
+.bmain{flex:1 1 260px;min-width:0}
+.bname{font-size:19px;font-weight:800;line-height:1.3}
+.bsub{font-size:15px;color:var(--ink-2)}
+.bmeta{font-size:14px;color:var(--ink-3);margin-top:3px}
+.bacts{display:flex;gap:10px;flex-wrap:wrap;width:100%;padding-top:4px;border-top:1px dashed var(--line);margin-top:2px;padding-top:14px}
+.empty{padding:28px 16px;text-align:center;color:var(--ink-3);font-size:16px}
+.empty.big{padding:40px 16px;display:flex;flex-direction:column;gap:16px;align-items:center}
+
+/* ---------- search ---------- */
+.searchbox{display:flex;align-items:center;gap:12px;background:var(--panel);border:2px solid var(--line-2);
+  border-radius:14px;padding:0 18px;height:58px}
+.searchbox:focus-within{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
+.searchbox .ico{width:22px;height:22px;color:var(--ink-3)}
+.searchbox input{flex:1;min-width:0;border:0;outline:0;background:transparent;font-size:17px;height:100%}
 
 /* ---------- forms ---------- */
-.fr{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px;align-items:end}
-.f{display:flex;flex-direction:column;gap:5px;min-width:0}
-.f>span{font-size:12px;font-weight:700;color:var(--ink-2);letter-spacing:.01em}
-.f input,.f select,.f textarea{background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r-sm);
-  padding:9px 11px;width:100%;min-width:0}
-.f input:focus,.f select:focus{border-color:var(--accent);outline:none;box-shadow:0 0 0 3px var(--accent-soft)}
-.f .sub{font-size:11.5px;color:var(--ink-3)}
-.btn{border:0;background:var(--accent);color:#fff;padding:10px 16px;border-radius:var(--r-sm);cursor:pointer;
-  font-weight:700;font-size:13.5px;white-space:nowrap}
-.btn:hover{background:var(--accent-2)}
-.btn:disabled{opacity:.55;cursor:default}
-.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line-2)}
-.btn.ghost:hover{background:var(--sunk)}
-.btn.danger{background:var(--bad)}
-.btn.danger:hover{filter:brightness(1.08)}
-.btn.sm{padding:6px 11px;font-size:12.5px}
-.btn.wide{width:100%}
-.linkbtn{border:0;background:transparent;color:var(--accent);cursor:pointer;font-weight:700;padding:6px 0;font-size:13px}
-.linkbtn:hover{text-decoration:underline}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-/* A password field and the buttons that act on it, on ONE line with their
-   bottoms level. The helper sentence goes UNDER the whole row (.pwhint), not
-   inside the field: in the grid it used to live in, that sentence made the
-   field taller than its neighbours and pushed the buttons out of line. */
-.pwrow{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:12px}
-.pwrow .f{flex:1 1 240px;min-width:0}
+.f{display:flex;flex-direction:column;gap:8px;min-width:0}
+.f>span{font-size:16px;font-weight:800;color:var(--ink)}
+.f input,.f select,.f textarea,.mrow select{background:var(--panel);border:2px solid var(--line-2);border-radius:12px;
+  padding:0 15px;height:54px;width:100%;min-width:0;font-size:17px}
+.f input:focus,.f select:focus,.mrow select:focus{border-color:var(--accent);outline:none;box-shadow:0 0 0 4px var(--accent-soft)}
+.f input.pw,.handover dd{font-family:var(--fm);font-weight:600;letter-spacing:.04em}
+.chips{display:flex;gap:10px;flex-wrap:wrap}
+.chip{height:48px;padding:0 20px;border-radius:12px;border:2px solid var(--line-2);background:var(--panel);
+  font-weight:700;font-size:16px;cursor:pointer}
+.chip:hover{border-color:var(--accent)}
+.chip[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.pwrow{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+.pwrow .f{flex:1 1 260px}
 .pwrow .btn{flex:none}
-.pwhint{margin:7px 0 0;font-size:11.5px;color:var(--ink-3);line-height:1.5}
+.pwhint{font-size:14.5px;color:var(--ink-3);margin-top:-6px}
 
-/* ---------- tables ---------- */
-.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
-table{width:100%;border-collapse:collapse;font-size:13.5px}
-th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
-th{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3);font-weight:700;
-  background:var(--panel-2);white-space:nowrap;position:sticky;top:0}
-tbody tr:last-child td{border-bottom:0}
-tbody tr:hover{background:var(--panel-2)}
-td.r,th.r{text-align:right}
-.empty{padding:26px 16px;text-align:center;color:var(--ink-3)}
-.name{font-weight:700}
-.sub{font-size:12px;color:var(--ink-3)}
-/* Row actions stay on one line so the rows read evenly; the table scrolls
-   sideways if the window is too narrow, and they wrap on a phone instead. */
-.acts{display:flex;gap:5px;flex-wrap:nowrap;justify-content:flex-end}
-.acts .btn.sm{padding:5px 9px;font-size:12px;font-weight:600}
-td:last-child{white-space:nowrap}
+/* the three parts of Add a new bunk */
+.step .stephead{display:flex;align-items:center;gap:16px;padding:18px 22px;border-bottom:1px solid var(--line)}
+.sn{width:42px;height:42px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;
+  font-family:var(--fd);font-weight:700;font-size:19px;flex:none}
+.stephead h2{font-size:20px}
+.stephead p{font-size:15px;color:var(--ink-2)}
+.actionbar{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}
+
+/* ---------- buttons ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:2px solid var(--accent);
+  background:var(--accent);color:#fff;padding:0 20px;height:48px;border-radius:12px;cursor:pointer;
+  font-weight:800;font-size:16px;white-space:nowrap;text-decoration:none}
+.btn:hover{background:var(--accent-2);border-color:var(--accent-2)}
+.btn:disabled{opacity:.55;cursor:default}
+.btn.big{height:58px;padding:0 30px;font-size:17.5px;border-radius:14px}
+.btn.wide{width:100%}
+.btn.ghost{background:var(--panel);color:var(--ink);border-color:var(--line-2)}
+.btn.ghost:hover{border-color:var(--accent);color:var(--accent);background:var(--panel)}
+.btn.danger{background:var(--bad);border-color:var(--bad)}
+.btn.danger:hover{filter:brightness(1.08)}
+.btn.danger-ghost{background:var(--panel);color:var(--bad);border-color:var(--bad-soft)}
+.btn.danger-ghost:hover{background:var(--bad-soft);border-color:var(--bad)}
+.btn.go{background:var(--good);border-color:var(--good)}
+.btn.wa{background:#1F9D55;border-color:#1F9D55}
+.btn.wa:hover{background:#178246;border-color:#178246}
+.btn.sm{height:38px;padding:0 14px;font-size:14.5px}
+.linkbtn{border:0;background:transparent;color:var(--accent);cursor:pointer;font-weight:800;padding:8px 0;font-size:15px}
+.linkbtn:hover{text-decoration:underline}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
 
 /* ---------- pills ---------- */
-.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700;
+.pill{display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;font-size:14px;font-weight:800;
   background:var(--sunk);color:var(--ink-2);white-space:nowrap}
+.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.bname .pill{font-size:12px;padding:2px 10px;vertical-align:middle}
+.bname .pill::before{display:none}
 .pill.ok{background:var(--good-soft);color:var(--good)}
 .pill.wr{background:var(--warn-soft);color:var(--warn)}
 .pill.bad{background:var(--bad-soft);color:var(--bad)}
 .pill.ac{background:var(--accent-soft);color:var(--accent)}
 
 /* ---------- notices ---------- */
-.note{background:var(--sunk);border:1px solid var(--line);border-left:3px solid var(--accent);
-  border-radius:var(--r-sm);padding:11px 13px;font-size:12.5px;color:var(--ink-2)}
-.note.warn{border-left-color:var(--warn);background:var(--warn-soft);color:var(--warn)}
-.note.bad{border-left-color:var(--bad);background:var(--bad-soft);color:var(--bad)}
-.autherr{background:var(--bad-soft);color:var(--bad);border-radius:var(--r-sm);padding:10px 12px;
-  font-size:13px;font-weight:600;margin-bottom:12px}
+.note{display:flex;gap:12px;align-items:flex-start;background:var(--accent-soft);border-radius:14px;
+  padding:15px 18px;font-size:15px;color:var(--ink-2);line-height:1.5}
+.note .ico{color:var(--accent);margin-top:1px}
+.note.warn{background:var(--warn-soft);color:var(--warn)}
+.note.warn .ico{color:var(--warn)}
+.note.bad{background:var(--bad-soft);color:var(--bad)}
+.note.bad .ico{color:var(--bad)}
+.autherr{background:var(--bad-soft);color:var(--bad);border-radius:12px;padding:12px 14px;font-size:15px;font-weight:700}
 
-/* ---------- handover card: the credentials, shown once ---------- */
-.handover{border:1px solid var(--accent);background:var(--accent-soft);border-radius:var(--r);padding:16px;
-  display:flex;flex-direction:column;gap:12px}
-.handover h3{font-size:14.5px;color:var(--accent)}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13.5px}
-.kv dt{color:var(--ink-2);font-weight:700;font-size:12px;padding-top:2px}
-.kv dd{margin:0;font-family:var(--fm);font-weight:600;word-break:break-all}
+/* ---------- done + handover: the login details, shown once ---------- */
+.donehead{display:flex;align-items:center;gap:20px}
+.okmark{width:68px;height:68px;border-radius:50%;background:var(--good-soft);color:var(--good);display:grid;place-items:center;flex:none}
+.okmark .ico{width:36px;height:36px;stroke-width:2.6}
+.donehead h1{font-size:30px}
+.donehead p{font-size:17px;color:var(--ink-2);margin-top:4px}
+.handover{border:2px solid var(--accent);background:var(--panel);border-radius:18px;overflow:hidden;
+  display:flex;flex-direction:column;box-shadow:var(--shadow)}
+.handover h3{font-size:16px;color:var(--accent);background:var(--accent-soft);padding:13px 22px}
+.kv{display:grid;grid-template-columns:auto 1fr;margin:0;padding:6px 22px}
+.kv dt,.kv dd{padding:13px 0;border-bottom:1px solid var(--line)}
+.kv dt{color:var(--ink-2);font-weight:700;font-size:15px;padding-right:26px}
+.kv dd{margin:0;font-size:18px;word-break:break-all}
+.kv dt:last-of-type,.kv dd:last-of-type{border-bottom:0}
+.hacts{display:flex;gap:10px;flex-wrap:wrap;padding:6px 22px 18px}
+.warnline{display:flex;gap:10px;align-items:flex-start;background:var(--warn-soft);color:var(--warn);
+  padding:13px 22px;font-size:14.5px;line-height:1.45}
+
+/* ---------- history table ---------- */
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:13px 18px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3);font-weight:800;background:var(--panel-2);white-space:nowrap}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover{background:var(--panel-2)}
+td.r,th.r{text-align:right}
+td.mono{font-size:12.5px;color:var(--ink-3)}
+.name{font-weight:800}
 
 /* ---------- sign-in ---------- */
-/* `safe center` so that when the card is taller than the window — a short
-   laptop, or a phone with the keyboard up — the top stays reachable instead
-   of being clipped above the scroll origin. Browsers that do not know the
-   keyword keep the plain `center` on the line before. */
 .authwrap{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;
-  justify-content:center;
-  justify-content:safe center;
-  gap:16px;padding:32px 18px;max-width:430px;margin:0 auto}
-.authbrand{display:flex;align-items:center;gap:11px}
-.authbrand .amark{width:42px;height:42px;border-radius:11px}
-.authbrand .amark svg{width:25px;height:25px}
-.authbrand .atitle{font-size:22px;color:var(--ink)}
+  justify-content:center;justify-content:safe center;gap:20px;padding:32px 18px;max-width:460px;margin:0 auto}
+.authbrand{display:flex;align-items:center;gap:12px}
+.authbrand .amark{width:50px;height:50px;border-radius:14px}
+.authbrand .amark svg{width:28px;height:28px}
+.authbrand .atitle{font-size:26px;color:var(--ink)}
 .authbrand .atitle i{color:var(--accent)}
-.authbrand .atitle b{display:block;margin:2px 0 0;font-size:11px}
-.authcard{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);
-  box-shadow:var(--shadow-2);padding:22px;display:flex;flex-direction:column;gap:13px}
-.authcard h1{font-size:19px}
-.authsub{margin:0;color:var(--ink-2);font-size:13.5px}
-.authnote{margin:0;font-size:12.5px;color:var(--ink-3);line-height:1.55}
-.authfoot{font-size:12.5px;color:var(--ink-2);text-align:center}
-.authcredit{font-size:11px;color:var(--ink-3);text-align:center}
+.authbrand .atitle b{display:block;margin:2px 0 0;font-size:13px;color:var(--ink-3);letter-spacing:.06em;text-transform:uppercase}
+.authcard{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:20px;
+  box-shadow:var(--shadow-2);padding:30px;display:flex;flex-direction:column;gap:18px}
+.authcard h1{font-size:24px}
+.authsub,.msub{margin:0;color:var(--ink-2);font-size:16px}
+.authnote{margin:0;font-size:14.5px;color:var(--ink-3);line-height:1.55}
+.authfoot{font-size:14px;color:var(--ink-2);text-align:center}
+.authcredit{font-size:13px;color:var(--ink-3);text-align:center}
+.authcard .btn.wide{height:58px;font-size:17.5px}
 
-/* ---------- modal ---------- */
+/* ---------- dialogs ---------- */
 #alayer:empty{display:none}
 #alayer{position:fixed;inset:0;z-index:70;background:rgba(10,16,24,.55);display:grid;place-items:center;
   padding:18px;overflow-y:auto}
-.modal{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-2);
-  width:100%;max-width:520px;max-height:calc(100vh - 36px);overflow-y:auto}
-.modal .ph{position:sticky;top:0}
-.modal .pb{display:flex;flex-direction:column;gap:13px}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow-2);
+  width:100%;max-width:680px;max-height:calc(100vh - 36px);overflow-y:auto}
+.modal .ph{position:sticky;top:0;background:var(--panel);z-index:1}
+.modal .pb{gap:18px}
+.mlist{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.mrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid var(--line)}
+.mrow:last-child{border-bottom:0}
+.mrow .bmain{flex:1 1 120px;overflow:hidden}
+.mrow .bsub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (min-width:561px){.mrow{flex-wrap:nowrap}}
+.mrow .bname{font-size:16.5px}
+.mrow select{width:auto;flex:0 0 140px;height:48px;font-size:16px}
+.mfoot{display:flex;justify-content:flex-end;gap:12px;flex-wrap:wrap}
 
 /* ---------- toast ---------- */
-.atoast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:90;max-width:min(92vw,520px);
-  background:var(--chrome);color:#EAF2F8;padding:11px 16px;border-radius:var(--r-sm);box-shadow:var(--shadow-2);
-  font-size:13.5px;font-weight:600}
+.atoast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:90;max-width:min(92vw,560px);
+  background:var(--chrome);color:#EAF2F8;padding:15px 22px;border-radius:14px;box-shadow:var(--shadow-2);
+  font-size:16px;font-weight:700}
 .atoast.bad{background:var(--bad)}
 
-/* ---------- phone ---------- */
+/* an empty slot for a login card must not leave a gap in the page */
+#nb_out:empty,#nl_out:empty,#ho_out:empty,#as_out:empty,#rp_out:empty{display:none}
+.abtn.icon svg{width:19px;height:19px}
+
+/* ---------- smaller screens ---------- */
+@media (max-width:960px){
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @media (max-width:720px){
-  .abar{padding:9px 14px;gap:8px}
-  /* Explicit order, or the brand, the buttons and the name land in DOM order
-     and read as a jumble on a narrow bar. */
-  .abrand{order:0}
-  .awho{order:1;flex:1;min-width:0;max-width:none;text-align:right;font-size:11.5px}
+  .abar{padding:10px 14px;gap:8px}
+  .abrand{order:0;flex:1;min-width:0}
+  .amark{width:34px;height:34px}
+  .atitle{font-size:17px}
+  .abtn{height:40px;padding:0 13px;font-size:14px}
+  .abtn.icon{width:40px}
+  .awho{order:1;flex:1;min-width:0;max-width:none;text-align:right;font-size:14px}
   #a_theme{order:2}
   #a_out{order:3}
-  .atabs{order:4;width:100%;overflow-x:auto;padding-bottom:2px;
-    scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .atabs{order:4;width:100%;overflow-x:auto;flex-wrap:nowrap;padding-bottom:4px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
   .atabs::-webkit-scrollbar{display:none}
   .aspacer{display:none}
-  .awrap{padding:14px 14px 32px}
+  .awrap{padding:22px 14px 32px;gap:20px}
   .afoot{padding:0 14px 22px}
-  th,td{padding:9px 11px}
-  .acts{justify-content:flex-start;flex-wrap:wrap}
-  td:last-child{white-space:normal}
-  .stat .v{font-size:22px}
-  .ph{padding:12px 14px}
-  .pb{padding:14px}
-
-  /* Seven columns will not fit a phone, and a table you have to drag
-     sideways is a table nobody reads — least of all to find the button that
-     suspends an account. Each row becomes a stacked card instead. */
-  .t-bus, .t-acct, .t-audit,
-  .t-bus tbody, .t-acct tbody, .t-audit tbody{display:block;width:100%}
-  .t-bus thead, .t-acct thead, .t-audit thead{display:none}
-  .t-bus tr, .t-acct tr, .t-audit tr{
-    display:block;padding:12px 14px;border-bottom:1px solid var(--line)}
-  .t-bus tr:last-child, .t-acct tr:last-child, .t-audit tr:last-child{border-bottom:0}
-  .t-bus td, .t-acct td, .t-audit td{
-    display:block;border:0;padding:1px 0;white-space:normal}
-  .t-bus td.r, .t-acct td.r, .t-audit td.r{text-align:left}
-  .t-bus td:last-child, .t-acct td:last-child, .t-audit td:last-child{padding-top:10px}
-  .t-bus td.empty, .t-acct td.empty, .t-audit td.empty{padding:22px 0;text-align:center}
-
-  /* The usage figures are a desk job; the card keeps who, what and the
-     actions. */
-  .t-bus  td:nth-child(3), .t-bus  td:nth-child(4), .t-bus  td:nth-child(5),
-  .t-acct td:nth-child(3), .t-acct td:nth-child(4),
-  .t-audit td:nth-child(5){display:none}
-
-  /* On a card the actions are the reason you opened the page: give them room. */
-  .acts .btn.sm{padding:7px 12px;font-size:12.5px}
+  .hero h1,.pagehead h1,.donehead h1{font-size:24px}
+  .tile{min-height:0;padding:18px;flex-direction:row;align-items:center}
+  .tile .ts{display:none}
+  .tile .tt{font-size:18px}
+  .tiles{grid-template-columns:1fr;gap:12px}
+  .pb.two{grid-template-columns:1fr}
+  .bcard{padding:16px;gap:12px}
+  .bcard .av{display:none}
+  .stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  .stat{padding:12px}
+  .stat .k{font-size:13px}
+  .stat .v{font-size:26px}
+  .stat .s{font-size:12px;line-height:1.35}
+  .mrow select{flex:1 1 140px}
+  .bacts .btn{flex:1 1 auto}
+  .actionbar .btn{flex:1 1 100%}
+  .kv{grid-template-columns:1fr}
+  .kv dt{border-bottom:0;padding-bottom:0}
+  th,td{padding:11px 12px}
+  .t-audit td:nth-child(5),.t-audit th:nth-child(5){display:none}
 }
-/* Truncated to two letters it says nothing; the console already tells you who
-   you are on the Administrators tab. */
 @media (max-width:560px){ .awho{display:none} }
-@media print{ .abar,.afoot,.acts{display:none} }
+@media print{
+  .abar,.afoot,.bacts,.hacts{display:none}
+  body.printing-handover .awrap>*:not(:has(.handover)):not(.donehead){display:none}
+  body.printing-handover .awrap .p .ph,body.printing-handover .awrap .p .pb>*:not(:has(.handover)):not(.handover){display:none}
+  body.printing-handover .warnline{display:none}
+}

@@ -165,10 +165,13 @@ await page.click('#ai_go'); await wait(900);
 ok('the console opened', await shown('#atabs'));
 ok('it greets the administrator by email',
   (await page.textContent('#awho')).includes('admin@subsel.in'));
-ok('the overview shows the statistics row', (await page.$$('.stat')).length >= 6);
+ok('the overview shows the statistics row', (await page.$$('.stat')).length >= 3);
+ok('Home offers the four everyday jobs as big buttons', (await page.$$('.tile')).length === 4);
 ok('it states that admins cannot read customer figures',
   /cannot read a customer|keeps every bunk sealed/i.test(await page.textContent('body')));
 
+await page.click('[data-act="gonew"]'); await wait(400);
+ok('Add a new bunk opens its own screen', !!(await page.$('#nb_bunk')));
 const genPass = await page.inputValue('#nb_pass');
 ok('a strong password is suggested', genPass.length >= 14 && /[A-Z]/.test(genPass)
   && /[a-z]/.test(genPass) && /[0-9]/.test(genPass));
@@ -181,6 +184,8 @@ await page.fill('#nb_email', 'balaji@example.com');
 await page.click('[data-act="createbusiness"]'); await wait(900);
 
 ok('a handover card appears', !!(await page.$('.handover')));
+ok('on a "ready" screen with WhatsApp, Copy and Print', /is ready/i.test(await page.textContent('#aview'))
+   && !!(await page.$('.handover a.wa')) && !!(await page.$('[data-act="printhand"]')));
 const handover = await page.textContent('.handover');
 ok('it shows the username', handover.includes('balaji@example.com'));
 ok('it shows the password to hand over', handover.includes(genPass));
@@ -269,9 +274,9 @@ ok('the second "Add a business" form is gone',
 
 await page.click('#btbody [data-act="togglebunk"]'); await wait(1000);
 ok('disabling takes effect on one click, with no dialog', !(await page.$('#cf_txt')));
-ok('the business shows as disabled', /disabled/i.test(await page.textContent('#btbody')));
-ok('the button now offers Enable',
-  /Enable/.test(await page.textContent('#btbody [data-act="togglebunk"]')));
+ok('the business shows as switched off', /switched off/i.test(await page.textContent('#btbody')));
+ok('the button now offers Switch on',
+  /Switch on/.test(await page.textContent('#btbody [data-act="togglebunk"]')));
 ok('the bunk itself survived', (await page.textContent('#btbody')).includes('Sri Balaji Fuels'));
 
 await appSignIn('balaji@example.com', genPass);
@@ -285,7 +290,7 @@ console.log('\n8. Enabling it again, and the audit trail');
 await adminSignIn('admin@subsel.in', 'Subsel2026Admin');
 await page.click('[data-tab="business"]'); await wait(500);
 await page.click('#btbody [data-act="togglebunk"]'); await wait(1000);
-ok('the business is live again', !/disabled/i.test(await page.textContent('#btbody')));
+ok('the business is live again', !/switched off/i.test(await page.textContent('#btbody')));
 
 await appSignIn('balaji@example.com', genPass);
 ok('the owner is back in, with their records intact', await shown('[data-tab="dash"]'));
