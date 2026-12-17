@@ -986,3 +986,11 @@ Also
   opened. Fixed.
 - New: `test/tracker-e2e.mjs` (72 checks), `supabase/test_fixes_tracker.sql`
   (32 checks). All other suites updated and passing.
+
+### 17 December, night (v1.9.1) — oil list pages
+
+- Oil Sales: the oil list and the bills list now page 15 at a time; the search
+  looks through every oil, not only the page on screen.
+- Adding oil stock on a database with the first December version of
+  add_oil_stock() now says to run the latest fixes_dec.sql again, instead of
+  saying the December update was never run.

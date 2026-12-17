@@ -936,10 +936,12 @@ export const repo = {
     const { data, error } = await sb.rpc('add_oil_stock', { p_bunk: this.bunkId, p_oil: id, p_qty: qty,
       p_day: date || null, p_note: opts.ref || null, p_rate: opts.rate ?? null, p_opening: !!opts.opening });
     if (error) {
-      decNotRun(error);
-      /* the first December file had a five-argument add_oil_stock() */
+      /* the first December file had a five-argument add_oil_stock(): the
+         oil tables are there, only the function is old. Say that, not "run
+         the December update", which reads as if it was never run. */
       if (/p_rate|p_opening|add_oil_stock/i.test(error.message || '') && /schema cache|does not exist/i.test(error.message || ''))
-        throw new Error('Purchase invoices need the latest supabase/fixes_dec.sql. Ask your BunkSoft administrator to run it again.');
+        throw new Error('Adding oil stock needs the latest supabase/fixes_dec.sql. Ask your BunkSoft administrator to run it again in Supabase.');
+      decNotRun(error);
       fail('addOilStock', error);
     }
     return Number(data);

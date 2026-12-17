@@ -1392,11 +1392,13 @@ function vOil(){
   const view=S.oilView||'products', lines=cartLines(), total=cartTotal();
   const out=oils.filter(o=>num(o.stock)<=0).length;
   const low=oils.filter(o=>num(o.stock)>0&&num(o.min)>0&&num(o.stock)<=num(o.min)).length;
-  const q=(S.oilQuery||'').toLowerCase();
-  const prodRows=oils.map(o=>{
+  const q=(S.oilQuery||'').trim().toLowerCase();
+  /* pages of 15 (v1.9.1); the search runs over every oil, not just the page */
+  const found=oils.filter(o=>!q||(o.name+' '+o.sku).toLowerCase().includes(q));
+  const opg=pageOf('oillist',found,15), bpg=pageOf('oilbills',sales||[],15);
+  const prodRows=opg.rows.map(o=>{
     const st=num(o.stock), noPrice=!(num(o.price)>0), inCart=(S.oilCart||{})[o.id]||0;
-    const hide=q&&!(o.name+' '+o.sku).toLowerCase().includes(q);
-    return `<tr data-oilrow="${esc(o.id)}" data-name="${esc((o.name+' '+o.sku).toLowerCase())}"${hide?' hidden':''}>
+    return `<tr data-oilrow="${esc(o.id)}" data-name="${esc((o.name+' '+o.sku).toLowerCase())}">
       <td><div class="pname">${esc(o.name)}</div><div class="sub">SKU ${esc(o.sku)}${num(o.gst)?' · GST '+nf(o.gst,0)+'%':''}</div></td>
       <td class="r num">${noPrice?'<span class="sub">no price</span>':money2(o.price)}</td>
       <td class="r">${st<=0?'<span class="pill no">Out of stock</span>'
@@ -1405,7 +1407,7 @@ function vOil(){
           <input type="number" min="1" step="1" value="1" class="qtyin" data-oq="${esc(o.id)}" aria-label="Quantity of ${esc(o.name)}">
           <button class="btn sm" data-act="oiladd" data-id="${esc(o.id)}">${inCart?'Add more':'Add to cart'}</button></div>`}
         ${noPrice&&st>0?'<span class="sub">Set its price in Settings</span>':''}</td></tr>`;}).join('');
-  const billRows=(sales||[]).map(x=>`<tr class="${x.voided?'voided':''}">
+  const billRows=bpg.rows.map(x=>`<tr class="${x.voided?'voided':''}">
       <td class="num">#${x.bill}</td><td class="num">${esc(x.time)}</td>
       <td>${esc(x.name||'Walk-in')}${x.phone?`<div class="sub">${esc(x.phone)}</div>`:''}</td>
       <td style="color:var(--ink-2)">${esc(x.items.map(i=>nf(i.qty,0)+' × '+i.name).join(', '))}</td>
@@ -1435,14 +1437,14 @@ function vOil(){
       ${view==='products'
         ? (oils.length?`<div class="tw"><table id="oilTable">
             <thead><tr><th>Product</th><th class="r">Unit price</th><th class="r">Stock</th><th class="r">Quantity · Add to cart</th></tr></thead>
-            <tbody>${prodRows}</tbody></table></div>`
+            <tbody>${prodRows||`<tr><td colspan="4" class="empty">No oil matches "${esc(S.oilQuery||'')}".</td></tr>`}</tbody></table></div>${pager(opg)}`
           :`<div class="empty">No oils yet. ${repo.canConfigure()?'Add them under <b>Settings → Lubricant oils</b>.':'Ask the owner to add them in Settings.'}</div>`)
         : `<div class="tw"><table id="billTable">
             <thead><tr><th>Bill</th><th>Time</th><th>Customer</th><th>Items</th><th>Paid by</th><th class="r">Amount</th><th></th></tr></thead>
             <tbody>${sales===null?'<tr><td colspan="7" class="empty">Loading the bills…</td></tr>'
               :billRows||'<tr><td colspan="7" class="empty">No oil bills on this date.</td></tr>'}</tbody>
             ${live.length?`<tfoot><tr class="totalrow"><td colspan="5">${byMode.filter(m=>m[1]).map(m=>esc(m[0])+' '+money(m[1])).join(' · ')}</td>
-              <td class="r num">${money2(live.reduce((a,x)=>a+x.grand,0))}</td><td></td></tr></tfoot>`:''}</table></div>`}
+              <td class="r num">${money2(live.reduce((a,x)=>a+x.grand,0))}</td><td></td></tr></tfoot>`:''}</table></div>${pager(bpg)}`}
     </div>
     <div class="panel cartpanel" style="margin:0">
       <div class="ph"><h2>Cart</h2><span class="pill">${plural(cartCount(),'item')}</span><span class="spacer"></span>
@@ -2625,8 +2627,9 @@ document.addEventListener('input',e=>{
   const id=e.target.id;
   if(id==='as_qty'||id==='as_tank')stockPreview();
   if(id==='oilSearch'){
-    S.oilQuery=e.target.value; const q=S.oilQuery.trim().toLowerCase();
-    document.querySelectorAll('#oilTable tr[data-oilrow]').forEach(tr=>{ tr.hidden=!!q&&!tr.dataset.name.includes(q); });
+    S.oilQuery=e.target.value; (S.pg||(S.pg={})).oillist=1;
+    clearTimeout(S._osrch); S._osrch=setTimeout(()=>{ const pos=e.target.selectionStart; render();
+      const el=$('#oilSearch'); if(el){ el.focus(); try{el.setSelectionRange(pos,pos);}catch(_){} } },180);
   }
   if(id&&id.startsWith('oc_'))checkoutLive(e);
   if(id==='custSearch'){
