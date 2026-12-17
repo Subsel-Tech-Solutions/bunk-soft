@@ -297,15 +297,16 @@ const headRows = await p.evaluate(()=>[...document.querySelectorAll('#headTable 
 ok('one row, not three ('+headRows+')', headRows===1);
 
 /* ====================================================================== 13 */
-console.log('\n13. A report over days never read says so');
+console.log('\n13. A report over days never read reads them itself (tracker F-5)');
 await p.evaluate(()=>{ window.BunkSoft.S.loadedDates = new Set([window.BunkSoft.S.date]);
   window.BunkSoft.S.range={from:'2026-01-01',to:window.BunkSoft.S.date}; });
-await p.click('[data-tab="report"]'); await p.waitForTimeout(800);
+await p.click('[data-tab="report"]');
 const rtxt = await p.textContent('#view');
-ok('the gap is stated before the figures', /has not been read from the database yet/i.test(rtxt));
-await p.click('[data-act="loadperiod"]'); await p.waitForTimeout(1600);
-ok('and can be closed from the report itself',
-   !/has not been read from the database yet/i.test(await p.textContent('#view')));
+ok('while it reads, the report says so before the figures', /Reading .* from the database|has not been read/i.test(rtxt) || await p.evaluate(()=>!window.BunkSoft.missingDays(window.BunkSoft.S.range.from,window.BunkSoft.S.range.to).length));
+await p.waitForTimeout(1800);
+ok('and the whole period is read without a button',
+   !/Reading .* from the database/i.test(await p.textContent('#view')) &&
+   await p.evaluate(()=>!window.BunkSoft.missingDays(window.BunkSoft.S.range.from,window.BunkSoft.S.range.to).length));
 
 /* ====================================================================== 14 */
 console.log('\n14. A slip that lost its shift keeps its money');

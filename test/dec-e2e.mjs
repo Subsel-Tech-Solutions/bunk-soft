@@ -89,6 +89,10 @@ async function seedPlatform(){
       profiles:[{id,full_name:'Avinash S'}],products:[],tanks:[],nozzles:[],business_days:[],
       shifts:[],readings:[],credit_customers:[],credit_txns:[],fuel_receipts:[],
       dip_readings:[],expenses:[],cash_deposits:[],bunk_audit:[],stock_additions:[],oil_products:[],oil_moves:[],oil_sales:[]}));
+    /* This suite checks the December features as they work on a database
+       without fixes_tracker.sql: the one-mode checkout. tracker-e2e.mjs
+       covers the database that has it. */
+    sessionStorage.setItem('__notracker','1');
     sessionStorage.setItem('__fakestate',JSON.stringify({
       users:[{id,email:'admin@subsel.in',password:'Subsel2026Admin',name:'Avinash S',
               created_at:new Date().toISOString(),suspended:false}], admins:[id], audit:[]}));

@@ -122,6 +122,7 @@ export function createFakeClient(T, state) {
         return {
           customer_id: c.id, bunk_id: c.bunk_id, name: c.name, phone: c.phone, vehicle: c.vehicle,
           credit_limit: c.credit_limit, opening_balance: c.opening_balance, archived: c.archived,
+          ...(noTracker() ? {} : { address: c.address ?? null, email: c.email ?? null }),
           balance: Math.round(bal * 100) / 100,
           last_txn_day: ts.length ? ts.map(t => t.day).sort().pop() : null
         };
@@ -167,6 +168,16 @@ export function createFakeClient(T, state) {
   const decMissing = what => { const e = new Error(`Could not find the table 'public.${what}' in the schema cache`); e.code = 'PGRST205'; throw e; };
   const decFnMissing = what => { const e = new Error(`Could not find the function public.${what} in the schema cache`); e.code = 'PGRST202'; throw e; };
   const isMgr = b => ['owner','manager'].includes(myRoleOn(b));
+  /* fixes_tracker.sql: set sessionStorage.__notracker for a database where it
+     was never run — its columns and add_expense_head() are absent. */
+  const noTracker = () => { try { return !!globalThis.__noTracker || !!sessionStorage.getItem('__notracker'); } catch { return !!globalThis.__noTracker; } };
+  const TRACKER_COLS = { credit_txns: ['status','indent_no','rate','received_by'], expenses: ['shift_name'],
+    credit_customers: ['address','email'], business_days: ['note'], shifts: ['opening_float','cash_counted'] };
+  function refuseTrackerColumns(table, row) {
+    if (!noTracker() || !row) return;
+    const hit = (TRACKER_COLS[table] || []).find(c => Object.prototype.hasOwnProperty.call(row, c));
+    if (hit) { const e = new Error(`Could not find the '${hit}' column of '${table}' in the schema cache`); e.code = 'PGRST204'; throw e; }
+  }
   const canWrite = (table, r, op = 'insert') => {
     if (!myBunkIds().includes(r.bunk_id)) return false;
     /* fixes_dec.sql: oils are edited by an owner or manager; stock additions
@@ -280,6 +291,8 @@ export function createFakeClient(T, state) {
             a[c] === b[c] ? 0 : (a[c] > b[c] ? dir : -dir)));
           if (noMigration() && MIGRATION_COLUMNS[table] && q._sel.includes(MIGRATION_COLUMNS[table]))
             throw schemaCacheError(MIGRATION_COLUMNS[table]);
+          if (noTracker() && q._sel !== '*' && (TRACKER_COLS[table] || []).some(c => q._sel.split(',').map(x => x.trim()).includes(c))) {
+            const e = new Error(`column ${table}.status does not exist`); e.code = '42703'; throw e; }
           if (q._limit) data = data.slice(0, q._limit);
           if (q._range) data = data.slice(q._range[0], q._range[1] + 1);
           if (q._single) {
@@ -299,6 +312,7 @@ export function createFakeClient(T, state) {
               existing = T[table].find(r => keys.every(k => String(r[k]) === String(row[k])));
             }
             refuseMigrationColumns(table, row);
+            refuseTrackerColumns(table, row);
             if (BEFORE_WRITE[table]) BEFORE_WRITE[table](row);
             if (existing) {
               /* an upsert over a reading moves stock twice unless the old
@@ -342,6 +356,7 @@ export function createFakeClient(T, state) {
         } else if (q._op === 'update') {
           const hit = rowsOf(table).filter(r => visible(table, r)).filter(match).filter(r => canWrite(table, r, 'update'));
           refuseMigrationColumns(table, q._patch);
+          refuseTrackerColumns(table, q._patch);
           hit.forEach(r => {
             const before = { ...r };
             const next = { ...r, ...q._patch };
@@ -415,8 +430,9 @@ export function createFakeClient(T, state) {
       if (noDec()) decFnMissing('record_oil_sale');
       if (!inWin(p_bunk, p_day)) throw new Error('You do not have permission to bill on this date.');
       chkD(p_day > todayIso(), 'Entries cannot be dated in the future.');
-      const mode = p_sale.mode || 'Cash';
-      chkD(!['Cash','UPI','Card','Credit'].includes(mode), 'Choose how the customer paid.');
+      let mode = p_sale.mode || 'Cash';
+      const split = !noTracker() && p_sale.payments && typeof p_sale.payments === 'object';
+      if (!split) chkD(!['Cash','UPI','Card','Credit'].concat(noTracker() ? [] : ['Others']).includes(mode), 'Choose how the customer paid.');
       chkD(!Array.isArray(p_sale.items) || !p_sale.items.length, 'The cart is empty.');
       const agg = {}; p_sale.items.forEach(i => agg[i.oil_id] = (agg[i.oil_id] || 0) + +i.qty);
       const items = []; let total = 0;
@@ -429,31 +445,49 @@ export function createFakeClient(T, state) {
         const amount = Math.round(q * +o.price * 100) / 100;
         items.push({ oil_id: o.id, name: o.name, sku: o.sku, qty: q, price: +o.price, gst: +o.gst, amount }); total += amount;
       }
-      const disc = +(p_sale.discount || 0);
+      let disc = +(p_sale.discount || 0);
+      const pct = noTracker() || p_sale.discount_pct == null || p_sale.discount_pct === '' ? null : +p_sale.discount_pct;
+      if (pct != null) { chkD(pct < 0 || pct > 100, 'The discount must be between 0 and 100%.'); disc = Math.round(total * pct) / 100; }
       chkD(disc < 0 || disc > total, 'The discount must be between 0 and the bill total.');
       const grand = Math.round((total - disc) * 100) / 100;
       let cust = null, name = (p_sale.customer_name || '').trim() || null, txn = null;
-      if (mode === 'Credit') {
+      let pay = null, credit = mode === 'Credit' ? grand : 0;
+      if (split) {
+        pay = {}; let sum = 0, parts = 0;
+        for (const [k, v0] of Object.entries(p_sale.payments)) {
+          const v = Math.round((+v0 || 0) * 100) / 100;
+          chkD(!['Cash','Card','UPI','Others','Credit'].includes(k), 'Unknown payment mode ' + k + '.');
+          chkD(v < 0, 'A payment cannot be negative.');
+          if (v > 0) { pay[k] = v; sum += v; parts++; }
+        }
+        chkD(!parts, 'Enter how the customer paid.');
+        chkD(Math.abs(sum - grand) > 0.009, 'The payments add up to ' + sum.toFixed(2) + ', but the bill is ' + grand.toFixed(2) + '.');
+        credit = pay.Credit || 0;
+        mode = parts > 1 ? 'Split' : Object.keys(pay)[0];
+      }
+      if (credit > 0 || mode === 'Credit') {
         chkD(!p_sale.customer_id, 'Choose the credit customer.');
         const c = rowsOf('customer_balances').find(x => x.customer_id === p_sale.customer_id && x.bunk_id === p_bunk && !x.archived);
         if (!c) throw new Error('No such credit customer.');
-        chkD(!(grand > 0), 'A credit bill must be for more than zero.');
-        chkD(+c.credit_limit > 0 && +c.balance + grand > +c.credit_limit && !isMgr(p_bunk), c.name + ' would go over the credit limit. Ask the owner or a manager.');
+        chkD(!(credit > 0), 'A credit bill must be for more than zero.');
+        chkD(+c.credit_limit > 0 && +c.balance + credit > +c.credit_limit && !isMgr(p_bunk), c.name + ' would go over the credit limit. Ask an admin.');
         cust = c.customer_id; name = name || c.name;
       }
       const bill = T.oil_sales.filter(x => x.bunk_id === p_bunk).reduce((a, x) => Math.max(a, x.bill_no), 0) + 1;
       if (cust) {
-        txn = { id: uuid(), bunk_id: p_bunk, customer_id: cust, day: p_day, kind: 'sale', amount: grand, slip_no: 'OIL-' + bill,
+        txn = { id: uuid(), bunk_id: p_bunk, customer_id: cust, day: p_day, kind: 'sale', amount: credit, slip_no: 'OIL-' + bill,
           note: items.map(i => i.qty + ' × ' + i.name).join(', '), shift_id: null, created_at: new Date().toISOString() };
         T.credit_txns.push(txn); audit('credit_txns', 'INSERT', null, txn);
       }
       const sale = { id: uuid(), bunk_id: p_bunk, day: p_day, bill_no: bill, customer_name: name, phone: (p_sale.phone || '').trim() || null,
         mode, customer_id: cust, credit_txn_id: txn && txn.id, items, total, discount: disc, grand_total: grand, voided: false,
+        ...(noTracker() ? {} : { email: (p_sale.email || '').trim() || null, cashier: (p_sale.cashier || '').trim() || null,
+          discount_pct: pct, payments: pay }),
         created_by: me(), created_at: new Date().toISOString() };
       T.oil_sales.push(sale); audit('oil_sales', 'INSERT', null, sale);
       items.forEach(i => { const o = T.oil_products.find(x => x.id === i.oil_id); o.stock = +o.stock - i.qty;
         T.oil_moves.push({ id: uuid(), bunk_id: p_bunk, oil_id: i.oil_id, day: p_day, kind: 'sale', qty: -i.qty, sale_id: sale.id }); });
-      return { id: sale.id, bill_no: bill, total, discount: disc, grand_total: grand };
+      return { id: sale.id, bill_no: bill, total, discount: disc, grand_total: grand, mode };
     },
     void_oil_sale: ({ p_bunk, p_sale }) => {
       if (noDec()) decFnMissing('void_oil_sale');
@@ -500,6 +534,12 @@ export function createFakeClient(T, state) {
         cash: +sh.cash || 0, card: +sh.card || 0, upi: +sh.upi || 0, bank: +sh.bank || 0,
         other_amount: +sh.other_amount || 0, other_cost: +sh.other_cost || 0, other_note: sh.other_note || null,
         rates_at_close: (old && old.rates_at_close) || (closed ? sh.rates_at_close || null : null) };
+      if (!noTracker()) {
+        row.opening_float = 'opening_float' in sh ? (+sh.opening_float || 0) : ((old && +old.opening_float) || 0);
+        row.cash_counted = 'cash_counted' in sh ? (sh.cash_counted == null ? null : +sh.cash_counted) : (old ? old.cash_counted ?? null : null);
+        if (row.opening_float < 0 || (row.cash_counted != null && row.cash_counted < 0))
+          throw new Error('The starting balance and cash on hand cannot be negative.');
+      }
       BEFORE_WRITE.shifts(row);
       const reads = (p_readings || []).map(r => ({ bunk_id: p_bunk, nozzle_id: r.nozzle_id, tank_id: r.tank_id || null,
         opening_reading: +r.opening_reading || 0, closing_reading: +r.closing_reading || 0,
@@ -519,6 +559,20 @@ export function createFakeClient(T, state) {
                T.readings.push(n); AFTER_INSERT.readings(n); }
       });
       return { id: s.id, updated_at: s.updated_at };
+    },
+
+    /* fixes_tracker.sql */
+    add_expense_head: ({ p_bunk, p_head }) => {
+      if (noTracker()) decFnMissing('add_expense_head');
+      if (!myRoleOn(p_bunk)) throw new Error('You are not a member of this bunk.');
+      const h = String(p_head || '').trim();
+      chkD(!h, 'Enter the expense type.');
+      chkD(h.length > 40, 'Keep the expense type under 40 letters.');
+      const b = T.bunks.find(x => x.id === p_bunk);
+      const list = b.expense_heads || [];
+      chkD(list.some(x => String(x).trim().toLowerCase() === h.toLowerCase()), h + ' is already on the list.');
+      b.expense_heads = [...list, h];
+      return b.expense_heads;
     },
 
     /* fixes_nov.sql 5b */

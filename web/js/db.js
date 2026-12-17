@@ -133,6 +133,19 @@ async function runOne(context, q) {
 let MIGRATION = null;
 /* save_shift() from fixes_nov.sql: null = not tried yet, false = not there */
 let SAVE_RPC = null;                 /* null = not asked yet */
+/* fixes_tracker.sql (v1.9.0): null = not asked yet, true/false once known.
+   Without it the app keeps working exactly as before; the new fields are left
+   off every write and the admin is told what to run. */
+let TRACKER = null;
+async function checkTracker() {
+  try {
+    const { error } = await sb.from('credit_txns').select('status').limit(1);
+    TRACKER = !error;
+    if (error) console.warn('[BunkSoft] supabase/fixes_tracker.sql has not been run on this database.', error.message);
+  } catch (e) { TRACKER = false; }
+  return TRACKER;
+}
+const T_ON = () => TRACKER === true;
 /* Ledger rows, newest first, from credit_txns rows in that order and the
    customer's current balance. */
 function ledgerRows(list, balance) {
@@ -157,6 +170,26 @@ function ledgerRows(list, balance) {
    with no shift and slip "OIL-<bill>". It belongs on the customer's ledger,
    but not in a day's fuel credit: the shift and cash figures never saw it. */
 const isOilTxn = t => !t.shift_id && /^OIL-\d+$/.test(t.slip_no || '');
+/* fixes_tracker.sql: what else a credit sale carries. Bill no. is slip_no. */
+/* One oil bill as the app uses it. payments is the split (fixes_tracker.sql);
+   a bill paid one way has it worked out from its mode. */
+const oilSaleRow = s => {
+  const grand = Number(s.grand_total);
+  const pay = s.payments && typeof s.payments === 'object' ? s.payments
+    : { [s.mode === 'Credit' ? 'Credit' : s.mode]: grand };
+  return {
+    id: s.id, bill: s.bill_no, day: s.day, name: s.customer_name || '', phone: s.phone || '', mode: s.mode,
+    cust: s.customer_id, items: s.items || [], total: Number(s.total), discount: Number(s.discount),
+    grand, voided: !!s.voided, email: s.email || '', cashier: s.cashier || '',
+    pct: s.discount_pct == null ? null : Number(s.discount_pct),
+    pay: Object.fromEntries(Object.entries(pay).map(([k, v]) => [k, Number(v) || 0])),
+    time: new Date(s.created_at).toTimeString().slice(0, 5)
+  };
+};
+const slipExtras = t => ({
+  indent: t.indent_no || '', rate: t.rate == null ? null : Number(t.rate),
+  status: t.status || '', note: t.note || ''
+});
 /* A table or function from fixes_dec.sql is not on this database yet. */
 const missingTable = e => {
   const m = String((e && (e.message || e)) || '');
@@ -202,6 +235,9 @@ export const repo = {
   /* Has supabase/fixes.sql been applied to this database? See checkMigration. */
   migrationReady() { return MIGRATION === true; },
   migrationChecked() { return MIGRATION !== null; },
+  /* Has supabase/fixes_tracker.sql been applied? */
+  trackerReady() { return TRACKER === true; },
+  trackerChecked() { return TRACKER !== null; },
 
   myBunks() { return run('my_bunks', sb.rpc('my_bunks')); },
 
@@ -248,6 +284,7 @@ export const repo = {
   async loadConfig() {
     /* Asked once per session, before anything that depends on it. */
     if (MIGRATION === null) await checkMigration();
+    if (TRACKER === null) await checkTracker();
     const [bunk, products, nozzles] = await Promise.all([
       run('bunk', sb.from('bunks').select('*').eq('id', this.bunkId).single()),
       run('products', sb.from('products').select('*').eq('bunk_id', this.bunkId).order('sort_order')),
@@ -371,7 +408,8 @@ export const repo = {
     return (bal || []).map(c => ({
       id: c.customer_id, name: c.name, phone: c.phone || '', vehicle: c.vehicle || '',
       limit: Number(c.credit_limit), opening: Number(c.opening_balance),
-      balance: Number(c.balance)
+      balance: Number(c.balance),
+      address: c.address || '', email: c.email || '', lastDay: c.last_txn_day || null
     })).sort((a, b) => b.balance - a.balance);
   },
 
@@ -406,10 +444,22 @@ export const repo = {
   },
 
   addCustomer(c) {
-    return run('addCustomer', sb.from('credit_customers').insert({
+    const row = {
       bunk_id: this.bunkId, name: c.name, phone: c.phone || null, vehicle: c.vehicle || null,
       credit_limit: c.limit || 0, opening_balance: c.opening || 0
-    }).select('id').single());
+    };
+    if (T_ON()) { row.address = c.address || null; row.email = c.email || null; }
+    return run('addCustomer', sb.from('credit_customers').insert(row).select('id').single());
+  },
+  /* Admin only (the database refuses anyone else). */
+  updateCustomer(id, c) {
+    const row = {
+      name: c.name, phone: c.phone || null, vehicle: c.vehicle || null,
+      credit_limit: c.limit || 0, opening_balance: c.opening || 0
+    };
+    if (T_ON()) { row.address = c.address || null; row.email = c.email || null; }
+    return runOne('updateCustomer', sb.from('credit_customers').update(row)
+      .eq('id', id).eq('bunk_id', this.bunkId).select('id'));
   },
   archiveCustomer(id) {
     return run('archiveCustomer', sb.from('credit_customers').update({ archived: true }).eq('id', id));
@@ -449,6 +499,7 @@ export const repo = {
       date,
       rates: (dayRow && dayRow.rates) || {},
       openingCash: dayRow ? Number(dayRow.opening_cash) : 0,
+      note: (dayRow && dayRow.note) || '',
       cashCounted: dayRow && dayRow.cash_counted != null ? Number(dayRow.cash_counted) : null,
       shifts: {}, receipts: [], dips: [], expenses: [], payments: [], deposits: [],
       /* Credit slips whose shift was cleared; see attachCreditSlips. */
@@ -477,11 +528,16 @@ export const repo = {
         updatedAt: s.updated_at || null,
         cash: Number(s.cash), card: Number(s.card), upi: Number(s.upi), bank: Number(s.bank),
         other: { amount: Number(s.other_amount), cost: Number(s.other_cost), note: s.other_note || '' },
+        /* fixes_tracker.sql: the cash closure */
+        openingFloat: Number(s.opening_float || 0),
+        cashCounted: s.cash_counted == null ? null : Number(s.cash_counted),
         credit: [], readings
       };
     });
     (expenses || []).forEach(e => day.expenses.push({
-      id: e.id, head: e.head, mode: e.mode, amount: Number(e.amount), note: e.note || ''
+      id: e.id, head: e.head, mode: e.mode, amount: Number(e.amount), note: e.note || '',
+      /* the shift whose drawer paid it; '' = paid from outside the shifts */
+      shift: e.shift_name || ''
     }));
     (receipts || []).forEach(r => day.receipts.push({
       id: r.id, tank: r.tank_id, product: r.product_id, qty: Number(r.qty), rate: Number(r.rate),
@@ -497,7 +553,8 @@ export const repo = {
       time: new Date(d.deposited_at).toTimeString().slice(0, 5)
     }));
     (payments || []).forEach(p => day.payments.push({
-      id: p.id, cust: p.customer_id, amount: Number(p.amount), mode: p.mode || 'Cash', note: p.note || ''
+      id: p.id, cust: p.customer_id, amount: Number(p.amount), mode: p.mode || 'Cash', note: p.note || '',
+      by: p.received_by || '', date
     }));
     return day;
   },
@@ -517,7 +574,7 @@ export const repo = {
     (rows || []).filter(t => !isOilTxn(t)).forEach(t => {
       const slip = {
         id: t.id, cust: t.customer_id, product: t.product_id, qty: t.qty ? Number(t.qty) : 0,
-        amount: Number(t.amount), vehicle: t.vehicle || '', slip: t.slip_no || ''
+        amount: Number(t.amount), vehicle: t.vehicle || '', slip: t.slip_no || '', ...slipExtras(t)
       };
       const target = t.shift_id && byShift[t.shift_id];
       if (target) target.credit.push(slip);
@@ -575,7 +632,7 @@ export const repo = {
       (gT[date] || []).filter(t => t.kind === 'sale' && !isOilTxn(t)).forEach(t => {
         const slip = {
           id: t.id, cust: t.customer_id, product: t.product_id, qty: t.qty ? Number(t.qty) : 0,
-          amount: Number(t.amount), vehicle: t.vehicle || '', slip: t.slip_no || ''
+          amount: Number(t.amount), vehicle: t.vehicle || '', slip: t.slip_no || '', ...slipExtras(t)
         };
         const target = t.shift_id && byShift[t.shift_id];
         if (target) target.credit.push(slip);
@@ -658,7 +715,10 @@ export const repo = {
           cash: sh.cash || 0, card: sh.card || 0, upi: sh.upi || 0, bank: sh.bank || 0,
           other_amount: sh.other?.amount || 0, other_cost: sh.other?.cost || 0,
           other_note: sh.other?.note || '',
-          rates_at_close: sh.closed ? (sh.ratesAtClose || rates || null) : null },
+          rates_at_close: sh.closed ? (sh.ratesAtClose || rates || null) : null,
+          /* an older save_shift() ignores these two keys */
+          opening_float: sh.openingFloat || 0,
+          cash_counted: sh.cashCounted == null || sh.cashCounted === '' ? null : Number(sh.cashCounted) },
         p_readings: reads,
         p_expected: (sh.id && sh.updatedAt) ? sh.updatedAt : null
       });
@@ -712,25 +772,80 @@ export const repo = {
   },
 
   addCreditSlip(date, shiftId, slip) {
-    return run('addCreditSlip', sb.from('credit_txns').insert({
+    const row = {
       bunk_id: this.bunkId, customer_id: slip.cust, day: date, kind: 'sale',
       amount: slip.amount, shift_id: shiftId || null, product_id: slip.product || null,
-      qty: slip.qty || null, vehicle: slip.vehicle || null, slip_no: slip.slip || null
-    }).select('id').single());
+      qty: slip.qty || null, vehicle: slip.vehicle || null, slip_no: slip.slip || null,
+      note: slip.note || null
+    };
+    if (T_ON()) {
+      row.indent_no = slip.indent || null;
+      row.rate = slip.rate == null || slip.rate === '' ? null : Number(slip.rate);
+      row.status = slip.status || 'Pending';
+    }
+    return run('addCreditSlip', sb.from('credit_txns').insert(row).select('id').single());
+  },
+  /* Pending / Billed / Paid. A label only: the outstanding moves with
+     payments, never with this. Admin only. */
+  setSlipStatus(id, status) {
+    return runOne('setSlipStatus', sb.from('credit_txns').update({ status })
+      .eq('id', id).eq('bunk_id', this.bunkId).select('id'));
   },
   addPayment(date, p) {
-    return run('addPayment', sb.from('credit_txns').insert({
+    const row = {
       bunk_id: this.bunkId, customer_id: p.cust, day: date, kind: 'payment',
       amount: p.amount, mode: p.mode || 'Cash', note: p.note || null
-    }).select('id').single());
+    };
+    if (T_ON()) row.received_by = p.by || null;
+    else if (p.by) row.note = [p.note, 'received by ' + p.by].filter(Boolean).join(' · ');
+    return run('addPayment', sb.from('credit_txns').insert(row).select('id').single());
+  },
+  /* Credit sales (not payments) between two dates, for the report. Oil
+     counter credit bills are included and flagged. */
+  async loadCreditSales(from, to) {
+    const PAGE = 1000, out = [];
+    for (let page = 0; page < 100; page++) {
+      const rows = await run('creditSalesRange', sb.from('credit_txns').select('*')
+        .eq('bunk_id', this.bunkId).eq('kind', 'sale').gte('day', from).lte('day', to)
+        .order('day').order('created_at').range(page * PAGE, page * PAGE + PAGE - 1));
+      if (!rows || !rows.length) break;
+      out.push(...rows);
+      if (rows.length < PAGE) break;
+    }
+    return out.map(t => ({
+      id: t.id, date: t.day, cust: t.customer_id, product: t.product_id, qty: t.qty ? Number(t.qty) : 0,
+      amount: Number(t.amount), vehicle: t.vehicle || '', slip: t.slip_no || '', shift: t.shift_id || null,
+      oil: isOilTxn(t), ...slipExtras(t)
+    }));
   },
   deleteTxn(id) { return runOne('deleteTxn', sb.from('credit_txns').delete().eq('id', id).select('id')); },
 
   addExpense(date, e) {
-    return run('addExpense', sb.from('expenses').insert({
+    const row = {
       bunk_id: this.bunkId, day: date, head: e.head, mode: e.mode || 'Cash',
       amount: e.amount, note: e.note || null
-    }).select('id').single());
+    };
+    /* Only cash leaves a drawer: a shift is recorded for a cash expense only. */
+    if (T_ON()) row.shift_name = (e.shift && (e.mode || 'Cash') === 'Cash') ? e.shift : null;
+    return run('addExpense', sb.from('expenses').insert(row).select('id').single());
+  },
+  /* A new expense type. A manager may add one (add_expense_head); on a
+     database without that function only an admin can, through the bunk row. */
+  async addExpenseHead(head, current) {
+    const { data, error } = await sb.rpc('add_expense_head', { p_bunk: this.bunkId, p_head: head });
+    if (!error) return data;
+    if (!missingFunction(error)) fail('addExpenseHead', error);
+    if (!this.canConfigure()) throw new Error('Adding an expense type needs the latest update. Ask your BunkSoft administrator to run supabase/fixes_tracker.sql.');
+    const list = [...(current || []), head];
+    await runOne('addExpenseHead', sb.from('bunks').update({ expense_heads: list }).eq('id', this.bunkId).select('id'));
+    return list;
+  },
+  /* The comment on a day, shown in the daily sales table. */
+  saveDayNote(date, note) {
+    if (!T_ON()) throw new Error('Comments need the latest update. Ask your BunkSoft administrator to run supabase/fixes_tracker.sql.');
+    return run('saveDayNote', sb.from('business_days').upsert({
+      bunk_id: this.bunkId, day: date, note: note || null
+    }, { onConflict: 'bunk_id,day' }));
   },
   deleteExpense(id) { return runOne('deleteExpense', sb.from('expenses').delete().eq('id', id).select('id')); },
 
@@ -858,11 +973,22 @@ export const repo = {
       .eq('bunk_id', this.bunkId).eq('day', date).order('bill_no', { ascending: false });
     if (error) { if (missingTable(error)) return []; fail('oilSales', error); }
     return (data || []).map(s => ({
-      id: s.id, bill: s.bill_no, day: s.day, name: s.customer_name || '', phone: s.phone || '', mode: s.mode,
-      cust: s.customer_id, items: s.items || [], total: Number(s.total), discount: Number(s.discount),
-      grand: Number(s.grand_total), voided: !!s.voided,
-      time: new Date(s.created_at).toTimeString().slice(0, 5)
+      ...oilSaleRow(s)
     }));
+  },
+  /* Every bill between two dates, for the reports. */
+  async loadOilSalesRange(from, to) {
+    const PAGE = 1000, out = [];
+    for (let page = 0; page < 100; page++) {
+      const { data, error } = await sb.from('oil_sales').select('*')
+        .eq('bunk_id', this.bunkId).gte('day', from).lte('day', to)
+        .order('day').order('bill_no').range(page * PAGE, page * PAGE + PAGE - 1);
+      if (error) { if (missingTable(error)) return []; fail('oilSalesRange', error); }
+      if (!data || !data.length) break;
+      out.push(...data);
+      if (data.length < PAGE) break;
+    }
+    return out.map(oilSaleRow);
   },
   async voidOilSale(id) {
     const { error } = await sb.rpc('void_oil_sale', { p_bunk: this.bunkId, p_sale: id });

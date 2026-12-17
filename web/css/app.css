@@ -455,3 +455,51 @@ input.search{width:230px;max-width:100%;height:34px}
 .invsum{display:flex;gap:22px;margin-left:auto}
 .invsum span{display:block;font-size:11px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.06em}
 .invsum b{font-size:15px}
+
+/* ---- v1.9.0: tracker sheet ---- */
+/* pagination under a table */
+.pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--line);font-size:12.5px;color:var(--ink-3)}
+.pager .spacer{flex:1}
+.pager .tb:disabled{opacity:.4;cursor:default;border-color:var(--line-2);color:var(--ink-3)}
+.pager .pgno{padding:0 6px;font-weight:600;color:var(--ink-2)}
+tr.cur td{background:var(--accent-soft)}
+.fr>label.f.grow{flex:3 1 260px}
+/* the credit sale form and its limit line */
+.slipform{margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2)}
+.limitwarn{margin-top:10px;font-size:12.5px;color:var(--ink-2);padding:8px 11px;border-radius:var(--r-sm);background:var(--panel);border:1px solid var(--line)}
+.limitwarn.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.limitwarn.bad{background:var(--bad-soft);border-color:transparent;color:var(--bad)}
+.limitwarn b{font-weight:700}
+/* the cash closure */
+.closure{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;align-items:stretch}
+.closure label.f{align-self:end}
+.cbox{border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2);padding:8px 12px;display:flex;flex-direction:column;justify-content:center;min-height:60px}
+.cbox span{font-size:11.5px;font-weight:700;color:var(--ink-2)}
+.cbox b{font-family:var(--fm);font-size:17px;font-weight:600;margin-top:2px}
+.cbox i{font-style:normal;font-size:11px;color:var(--ink-3)}
+.cbox.okb{background:var(--good-soft);border-color:transparent}.cbox.okb b,.cbox.okb i{color:var(--good)}
+.cbox.badb{background:var(--bad-soft);border-color:transparent}.cbox.badb b,.cbox.badb i{color:var(--bad)}
+@media(max-width:900px){.closure{grid-template-columns:1fr 1fr}}
+@media(max-width:520px){.closure{grid-template-columns:1fr}}
+/* dashboard report tiles */
+.rtiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.rtile{display:flex;flex-direction:column;gap:3px;text-align:left;border:1px solid var(--line);background:var(--panel-2);border-radius:var(--r);padding:12px 14px;cursor:pointer;color:var(--ink);font-family:inherit}
+.rtile:hover{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.rtile .k{font-size:11.5px;font-weight:700;color:var(--ink-3)}
+.rtile b{font-family:var(--fd);font-size:19px;font-weight:600;letter-spacing:-.01em}
+.rtile .s{font-size:11.5px;color:var(--ink-3)}
+.rtile .go{font-size:11.5px;font-weight:700;color:var(--accent);margin-top:4px}
+/* report picker and inline status */
+#repPick{width:auto;min-width:200px;height:32px;font-size:12.5px}
+select.mini{height:28px;padding:0 6px;font-size:12px;width:auto}
+/* split payment at the oil checkout */
+.splitpay{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+@media(max-width:620px){.splitpay{grid-template-columns:1fr 1fr}}
+.paystate{margin-top:8px;font-size:12.5px;font-weight:600;color:var(--good)}
+.paystate.bad{color:var(--bad)}
+.f .ro{height:38px;display:flex;align-items:center;padding:0 11px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--sunk);color:var(--ink-2)}
+.f>span{display:block;font-size:11.5px;font-weight:700;color:var(--ink-2);margin-bottom:5px}
+.kvgrid>.span2{grid-column:1/-1}
+.banner>div{flex:1 1 100%}
+#custSearch{flex:0 1 320px;width:320px;max-width:100%}
+.paystate{margin-bottom:10px}

@@ -919,3 +919,70 @@ new. All other suites have been updated and pass.
   is locked and the Save, Add and Delete buttons (bunk details, products,
   tanks, nozzles, oils) are not shown. The activity log stays admin-only.
 - `test/role-e2e.mjs` now checks this (15 checks). All suites pass.
+
+### 17 December, evening (v1.9.0) — the tracker sheet
+
+**Run `supabase/fixes_tracker.sql` after deploying** (after `fixes_dec.sql`).
+Until it is run everything saves as before and the new fields stay off; the
+admin's dashboard says which file to run. It is safe to run twice.
+
+Overview sheet
+- **O-1** Expenses count in the totals: a cash expense paid from a shift's
+  drawer is added to that shift's *Accounted*, so the short / excess is right.
+- **O-2** The Admin login has Dashboard and reports, Sales Entry, a new
+  **Customers** tab, Credit and Settings (account setup).
+- **O-3** Credit limit: the credit sale form shows what the customer will owe
+  against the limit as it is typed, and warns near (80%) and over; Credit,
+  Customers and the dashboard list accounts over or near their limit. A
+  Manager still cannot go over; an Admin confirms.
+- **O-4** Daily sales report: one row a day with every figure, under PL Reports.
+- **O-5** Oil sales are in Total Sales (dashboard, day PDF) and in the P&L,
+  with the cost of oils sold.
+- **O-6** Vehicle stock: on hold, as marked.
+
+Functionality sheet
+- **F-1** Vehicle stock: on hold.
+- **F-2** Credit sale: pick the customer and their vehicles come up (or type
+  another); bill no., indent no., a custom rate, status (Pending / Billed /
+  Paid) and comments.
+- **F-3** "+ Add expense type" on the Expenses tab, for the Manager too.
+- **F-4** Credit sales report for any start and end date.
+- **F-5** PL exports (P&L, day book, every report) read the whole period first;
+  they used to carry only the days already on screen — often just today.
+- **F-6, F-12** Daily sales records table on Sales Entry: date, litres, total,
+  collected, credit, expenses, short / excess, Open / Closed, closed on, and a
+  comment per day.
+- **F-7** Oil Sales list: Unit price, Stock, Quantity and Add to cart.
+- **F-8, F-17** Expenses section on Sales Entry; the meter shows Due,
+  Collected, Credit, **Expenses**, Accounted. ₹1,84,000 due with ₹2,000 paid
+  out and ₹1,82,000 handed over is in balance.
+- **F-9, F-18** Collections: Card is now **Paytm** and UPI is **CCMS / HP Pay**
+  (the same columns, renamed; old shifts keep their figures).
+- **F-10** Dashboard report tiles: today's sales, daily oil sales, daily
+  petroleum cost, monthly sales, price report, tanks report — each opens the
+  full report.
+- **F-11** Reports with Export CSV for any period: expenses, daily sales, daily
+  sales by product, oil sales by product, credit sales (plus petroleum cost,
+  monthly, price and tanks).
+- **F-13** Credit management: payments, export, address / email / vehicles,
+  limit warning.
+- **F-14** Customers tab: add, view, edit (Admin); view (Manager).
+- **F-15** Products, tanks, nozzles, oils and their prices: already in
+  Settings for the Admin.
+- **F-16** Day report PDF: *Oils products sales* (Name, Total Amount, Total
+  Discount) and *Invoice product details* (Product, Unit Price, Quantity,
+  Total Amount, Available Stock).
+- **F-19** Cash closure on each shift: Starting balance, Total available cash,
+  Actual cash on hand, Excess / shortage.
+- **F-20** Opening balance and outstanding on Customers; a payment records who
+  received it and opens that day's closure; oil bills take a split payment
+  (Cash + Card + UPI + Others + Credit), customer email, cashier and discount
+  %; the bills list totals each tender.
+
+Also
+- **Pagination** (20 a page) on every report and on the customer lists, with
+  totals always for the whole list.
+- The day report PDF printed the wrong day after a payment receipt had been
+  opened. Fixed.
+- New: `test/tracker-e2e.mjs` (72 checks), `supabase/test_fixes_tracker.sql`
+  (32 checks). All other suites updated and passing.

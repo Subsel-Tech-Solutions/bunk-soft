@@ -10,6 +10,7 @@ const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelect
 const nf=(n,d=0)=>{n=Number(n)||0;return n.toLocaleString('en-IN',{minimumFractionDigits:d,maximumFractionDigits:d});};
 const money=n=>'₹'+nf(Math.round(Number(n)||0));
 const money2=n=>'₹'+nf(Number(n)||0,2);
+const signed2=n=>(Number(n)>=0?'+':'−')+'₹'+nf(Math.abs(Number(n)||0),2);
 const L=n=>nf(Number(n)||0,2)+' L';
 const diffTxt=d=>Math.abs(d)<1?'In balance':(d>0?'+':'−')+'₹'+nf(Math.abs(Math.round(d)));
 const diffCls=d=>Math.abs(d)<1?'':(d<0?'neg':'pos');
@@ -104,7 +105,7 @@ function getDay(date){
   if(!d.shifts)d.shifts={};
   return d;
 }
-function blankShift(){return {operator:'',readings:{},cash:0,card:0,upi:0,bank:0,credit:[],other:{amount:0,cost:0,note:''},closed:false};}
+function blankShift(){return {operator:'',readings:{},cash:0,card:0,upi:0,bank:0,credit:[],other:{amount:0,cost:0,note:''},closed:false,openingFloat:0,cashCounted:null};}
 /* ---------------------------------------------------------------- flags --
    Settings -> Team is hidden for now at the customer's request; it will be
    turned back on once the invite flow is settled. Set this to true to bring
@@ -113,6 +114,37 @@ function blankShift(){return {operator:'',readings:{},cash:0,card:0,upi:0,bank:0
 const SHOW_TEAM=false;
 
 const PAYMODES=['Cash','UPI','Card','Bank transfer','Cheque'];
+/* Tracker F-9/F-18: on the forecourt the two digital tenders are Paytm and
+   CCMS / HP Pay. They are the database's card and upi columns, renamed on
+   screen only, so every past shift keeps its figures. */
+const LBL={cash:'Cash',card:'Paytm',upi:'CCMS / HP Pay',bank:'Bank transfer'};
+const SLIP_STATUS=['Pending','Billed','Paid'];
+/* fixes_tracker.sql is on this database: the new fields can be saved. */
+const TR=()=>repo.trackerReady();
+/* A customer's vehicles are kept as one comma list. */
+const vehiclesOf=c=>String(c?.vehicle||'').split(/[,;\n]/).map(v=>v.trim()).filter(Boolean);
+
+/* ---- pagination (tracker: every report and the customer lists) ----
+   pageOf() cuts one page out of a list and remembers the page per list;
+   pager() draws the controls. Totals are always worked out on the whole list,
+   never on the page. */
+const PAGE_SIZE=20;
+function pageOf(key,rows,size=PAGE_SIZE){
+  const pg=S.pg||(S.pg={});
+  const pages=Math.max(1,Math.ceil(rows.length/size));
+  let p=Math.min(Math.max(1,pg[key]||1),pages); pg[key]=p;
+  return {key,rows:rows.slice((p-1)*size,p*size),page:p,pages,total:rows.length,size};
+}
+function pager(pg){
+  if(pg.total<=pg.size)return pg.total?`<div class="pager"><span>${plural(pg.total,'row')}</span></div>`:'';
+  const a=(pg.page-1)*pg.size+1, b=Math.min(pg.total,pg.page*pg.size);
+  return `<div class="pager" data-pager="${esc(pg.key)}"><span>${a}–${b} of ${nf(pg.total,0)}</span><span class="spacer"></span>
+    <button class="tb" data-act="pg" data-k="${esc(pg.key)}" data-p="1"${pg.page<=1?' disabled':''} aria-label="First page">«</button>
+    <button class="tb" data-act="pg" data-k="${esc(pg.key)}" data-p="${pg.page-1}"${pg.page<=1?' disabled':''}>‹ Prev</button>
+    <span class="pgno">Page ${pg.page} of ${pg.pages}</span>
+    <button class="tb" data-act="pg" data-k="${esc(pg.key)}" data-p="${pg.page+1}"${pg.page>=pg.pages?' disabled':''}>Next ›</button>
+    <button class="tb" data-act="pg" data-k="${esc(pg.key)}" data-p="${pg.pages}"${pg.page>=pg.pages?' disabled':''} aria-label="Last page">»</button></div>`;
+}
 const isCash=m=>(m||'Cash')==='Cash';
 /* "Diesel", "diesel" and "Diesel " were three separate expense heads in every
    report. They are one head typed three ways. */
@@ -188,6 +220,13 @@ function lastClose(date,shiftName,nozId){
    screen report ₹3,715 received when the drawer had not moved at all. They are
    now separate, and the short/excess still compares the right one — otherwise
    every credit sale would show as a shortage. */
+/* Expenses paid in cash out of a shift's drawer (tracker O-1, F-8, F-17).
+   The cashier hands over what is left, so these are money the shift DID
+   account for: the drawer is short by exactly them, and the short/excess must
+   not call that a shortage. ₹1,84,000 due, ₹2,000 paid out for tea, ₹1,82,000
+   handed over: in balance. */
+const shiftExpList=(day,nm)=>(day.expenses||[]).filter(e=>e.shift===nm&&isCash(e.mode));
+const shiftExpTotal=(day,nm)=>shiftExpList(day,nm).reduce((a,b)=>a+num(b.amount),0);
 function shiftTotals(day,shiftName){
   const sh=day.shifts[shiftName]||blankShift(), lines=shiftLines(day,shiftName);
   const fuel=lines.reduce((a,b)=>a+b.amount,0), qty=lines.reduce((a,b)=>a+b.qty,0);
@@ -196,9 +235,15 @@ function shiftTotals(day,shiftName){
   const other=num(sh.other?.amount);
   const due=fuel+other;
   const collected=num(sh.cash)+num(sh.card)+num(sh.upi)+num(sh.bank);
-  const accounted=collected+credit;
+  const expenses=shiftExpTotal(day,shiftName);
+  const accounted=collected+credit+expenses;
+  /* the cash closure (F-19): starting balance + cash handed over is what the
+     drawer should hold; the count says what it does */
+  const float=num(sh.openingFloat), avail=float+num(sh.cash);
+  const counted=sh.cashCounted==null||sh.cashCounted===''?null:num(sh.cashCounted);
   return {lines,fuel,qty,test,credit,other,due,
-    collected,accounted,
+    collected,accounted,expenses,float,avail,counted,
+    drawerDiff:counted===null?null:r2(counted-avail),
     /* kept so older call sites keep meaning "money in", not money + udhaar */
     recv:collected,
     diff:accounted-due,sh};
@@ -207,7 +252,7 @@ function shiftTotals(day,shiftName){
    they belong to the day even though they belong to no shift. */
 const strayCredit=day=>(day.unassignedCredit||[]).reduce((a,b)=>a+num(b.amount),0);
 function dayTotals(date){
-  const day=getDay(date); const out={qty:0,fuel:0,other:0,otherCost:0,cash:0,card:0,upi:0,bank:0,
+  const day=getDay(date); const out={qty:0,fuel:0,other:0,otherCost:0,cash:0,card:0,upi:0,bank:0,shiftExp:0,
     credit:0,stray:0,diff:0,margin:0,byProd:{},shifts:0,closed:0,expenses:0,recovered:0,received:0,
     /* true when a product sold today has no purchase rate on record: the
        margin below is then understated, and the UI must say so rather than
@@ -218,6 +263,7 @@ function dayTotals(date){
     const t=shiftTotals(day,nm); if(t.sh.closed)out.closed++;
     out.qty+=t.qty;out.fuel+=t.fuel;out.other+=t.other;out.otherCost+=num(t.sh.other?.cost);
     out.cash+=num(t.sh.cash);out.card+=num(t.sh.card);out.upi+=num(t.sh.upi);out.bank+=num(t.sh.bank);out.credit+=t.credit;out.diff+=t.diff;
+    out.shiftExp+=t.expenses;
     t.lines.forEach(l=>{
       const b=out.byProd[l.noz.product]||(out.byProd[l.noz.product]={qty:0,amount:0,cost:0});
       b.qty+=l.qty;b.amount+=l.amount;b.cost+=l.qty*l.buy;
@@ -244,7 +290,7 @@ function closingCashOf(date){
   const day=S.days[date]; if(!day)return 0;
   const T=dayTotals(date);
   const rc=(day.payments||[]).filter(p=>isCash(p.mode)).reduce((a,b)=>a+num(b.amount),0);
-  const ec=(day.expenses||[]).filter(e=>isCash(e.mode)).reduce((a,b)=>a+num(b.amount),0);
+  const ec=(day.expenses||[]).filter(e=>isCash(e.mode)&&!e.shift).reduce((a,b)=>a+num(b.amount),0);
   const dp=(day.deposits||[]).reduce((a,b)=>a+num(b.amount),0);
   return r2(num(day.openingCash)+T.cash+rc-ec-dp);
 }
@@ -253,14 +299,17 @@ function cashBook(date){
   const pay=day.payments||[], exp=day.expenses||[], dep=day.deposits||[];
   const recovCash=pay.filter(p=>isCash(p.mode)).reduce((a,b)=>a+num(b.amount),0);
   const recovBank=pay.filter(p=>!isCash(p.mode)).reduce((a,b)=>a+num(b.amount),0);
-  const expCash=exp.filter(e=>isCash(e.mode)).reduce((a,b)=>a+num(b.amount),0);
+  /* Paid out of a shift's drawer: already out of the cash that shift handed
+     over, so taking it off again here would count it twice. */
+  const expDrawer=exp.filter(e=>isCash(e.mode)&&e.shift).reduce((a,b)=>a+num(b.amount),0);
+  const expCash=exp.filter(e=>isCash(e.mode)&&!e.shift).reduce((a,b)=>a+num(b.amount),0);
   const expBank=exp.filter(e=>!isCash(e.mode)).reduce((a,b)=>a+num(b.amount),0);
   const deposits=dep.reduce((a,b)=>a+num(b.amount),0);
   const opening=num(day.openingCash);
   const closing=r2(opening+T.cash+recovCash-expCash-deposits);
   const counted=(day.cashCounted===''||day.cashCounted==null)?null:num(day.cashCounted);
   const toBank=r2(T.card+T.upi+T.bank+recovBank+deposits-expBank);
-  return {T,day,opening,recovCash,recovBank,expCash,expBank,deposits,closing,counted,
+  return {T,day,opening,recovCash,recovBank,expCash,expBank,expDrawer,deposits,closing,counted,
     diff:counted===null?null:r2(counted-closing),toBank};
 }
 function outstanding(){return S.customers.reduce((a,c)=>a+num(c.balance),0);}
@@ -482,6 +531,7 @@ const IC={
   oil:'<path d="M9.5 2.5h5v3l2.5 3.5v11a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 20V9l2.5-3.5z"/><path d="M7 12.5h10"/><path d="M12 15v3"/>',
   stock:'<ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v13c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-13"/><path d="M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>',
   credit:'<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/><path d="M6 15h4"/>',
+  cust:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18 14.6c1.9.7 3.1 2.5 3.5 5.4"/>',
   expense:'<path d="M6 2.5h12v19l-2.4-1.6-2.4 1.6-2.4-1.6L8.4 21.5 6 19.9z"/><path d="M9.5 8h5"/><path d="M9.5 12h5"/>',
   report:'<path d="M3 3v18h18"/><path d="M7 15l4-5 3.5 3L20 6"/><path d="M20 6h-4"/><path d="M20 6v4"/>',
   setup:'<circle cx="12" cy="12" r="3.2"/><path d="M19.4 14.5a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-2.87 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.93-1.15l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 3 14.1a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.15-2.93l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9.9 3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.93 1.15l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 21 9.9a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1.1z"/>'
@@ -491,7 +541,7 @@ const svgIcon=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
    to an operator anyway (supabase/fixes_nov.sql); this list makes the screen
    agree, so an operator never presses a button that cannot work. */
 const MANAGER_ONLY=new Set(['loadaudit','openstock','delpay','delreceipt','deldip','delexpense','deldeposit',
-  'newcust','savecust','rates','saverates','unlockopen',
+  'newcust','savecust','editcust','rates','saverates','unlockopen',
   'deladd','addoil','addpurchase','delpurchase','saveoil','saveoils','stdoils','oilstock','saveoilstock','deloil','voidoil',
   /* Settings: a manager can look, only an admin changes (v1.8.1) */
   'savecfg','addprod','delprod','saveprods','saveprod','addtank','deltank','savetanks','addnoz','delnoz','savenoz',
@@ -508,7 +558,7 @@ function readOnlyReason(){
   return '';
 }
 
-const TABS=[['dash','Dashboard'],['shift','Sales Entry'],['oil','Oil Sales'],['stock','Stock'],['expense','Expenses'],['report','PL Reports'],['credit','Credit'],['setup','Settings']];
+const TABS=[['dash','Dashboard'],['shift','Sales Entry'],['oil','Oil Sales'],['stock','Stock'],['expense','Expenses'],['report','PL Reports'],['credit','Credit'],['cust','Customers'],['setup','Settings']];
 /* Unsaved typing on Sales Entry must survive a redraw. Adding or removing a
    credit slip, unlocking an opening reading or a background refresh draws the
    shift again from what is saved, and every reading, tender and name typed but
@@ -521,7 +571,7 @@ const isField=el=>el&&/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)&&el.type!=='b
 function rememberShiftField(e){
   const el=e.target;
   if(S.tab!=='shift'||!isField(el)||!el.closest('#view'))return;
-  if(el.id&&el.id.startsWith('cr_'))return;            /* the slip form empties itself after Add slip */
+  if(el.id&&(el.id.startsWith('cr_')||el.id.startsWith('se_')))return;            /* the slip form empties itself after Add slip */
   SHIFT_DRAFT.set(draftKey(el),el.type==='checkbox'?el.checked:el.value);
 }
 document.addEventListener('input',rememberShiftField);
@@ -564,7 +614,7 @@ function render(){
   $('#tabs').innerHTML=tabsFor().map(([k,t])=>`<button class="nv" data-tab="${k}" aria-current="${S.tab===k}">${svgIcon(k)}<span>${t}</span></button>`).join('');
   renderRateBoard();
   pruneForRole();
-  const fn={dash:vDash,shift:vShift,oil:vOil,stock:vStock,credit:vCredit,expense:vExpense,report:vReport,setup:vSetup}[S.tab]||vDash;
+  const fn={dash:vDash,shift:vShift,oil:vOil,stock:vStock,credit:vCredit,cust:vCustomers,expense:vExpense,report:vReport,setup:vSetup}[S.tab]||vDash;
   if(SHOW_TEAM&&S.tab==='setup'&&repo.canConfigure()&&!S.membersLoaded){
     S.membersLoaded=true;
     repo.members().then(m=>{S.members=m;render();}).catch(()=>{});
@@ -611,13 +661,18 @@ function storageBanner(){
    is a PostgREST message about a schema cache, which means nothing to anyone
    standing at a forecourt. */
 function migrationBanner(){
-  if(!repo.migrationChecked||!repo.migrationChecked()||repo.migrationReady())return '';
+  /* fixes_tracker.sql: only the admin is told, once, on the dashboard and Settings */
+  const tr=(repo.trackerChecked&&repo.trackerChecked()&&!repo.trackerReady()&&repo.canConfigure()&&['dash','setup'].includes(S.tab))
+    ?`<div class="banner warn" id="trackerBanner"><b>The December tracker update is not on this database yet.</b>
+      Everything saves as before; the cash closure, expenses per shift, indent no. and status on credit sales, customer email and address,
+      comments on days and split payments on oil bills switch on once your BunkSoft administrator runs <code>supabase/fixes_tracker.sql</code>.</div>`:'';
+  if(!repo.migrationChecked||!repo.migrationChecked()||repo.migrationReady())return tr;
   return `<div class="banner warn"><b>This database is one update behind.</b>
     Shifts, stock and credit all save normally, but meter rollover, the frozen
     closing rates and the server-side dip reading are switched off until it is applied.
     ${repo.canConfigure()
       ? 'Ask your BunkSoft administrator to run <code>supabase/fixes.sql</code> in the Supabase SQL editor, then reload this page.'
-      : 'Tell the owner so they can have it applied.'}</div>`;
+      : 'Tell the owner so they can have it applied.'}</div>`+tr;
 }
 function renderRateBoard(){
   const d=getDay(S.date);
@@ -627,31 +682,60 @@ function renderRateBoard(){
 }
 
 /* ---------------- dashboard ---------------- */
+/* Tracker F-10: the six reports the admin asked for, at a glance; each opens
+   in full under PL Reports. */
+function vDashReports(){
+  const d=S.date, ms=monthStart(d);
+  ensureLoaded(ms,d); ensureOils(); ensureOilRange(ms,d);
+  const T=dayTotals(d), oilT=oilDayTotal(d), bills=oilBillsOn(d).length;
+  const cogs=Object.values(T.byProd).reduce((a,b)=>a+b.cost,0);
+  let mtd=0; daysIn(ms,d).forEach(x=>{const t=dayTotals(x); mtd+=t.fuel+t.other+oilDayTotal(x);});
+  const rates=getDay(d).rates||{}, ap=activeProducts();
+  const lowT=S.tanks.filter(t=>stockOf(t)<=num(t.min)).length;
+  const tile=(r,range,k,v,sub)=>`<button class="rtile" data-act="openrep" data-r="${r}" data-range="${range}">
+    <span class="k">${k}</span><b class="num">${v}</b><span class="s">${sub}</span><span class="go">Open report ›</span></button>`;
+  return `<div class="panel">
+    <div class="ph"><h2>Reports</h2><span class="hint">${dmy(d)}</span></div>
+    <div class="pb"><div class="rtiles">
+      ${tile('daily','today',"Today's sales",money(T.fuel+T.other+oilT),nf(T.qty,0)+' L fuel'+(oilT?' + oils':''))}
+      ${tile('oilprod','today','Daily oil sales',money(oilT),plural(bills,'bill'))}
+      ${tile('cost','today','Daily petroleum cost',money(cogs),'cost of fuel sold'+(T.costMissing?' · rate missing':''))}
+      ${tile('monthly','mtd','Monthly sales',money(mtd),'1 – '+dmy(d).split(' ').slice(0,2).join(' ')+(missingDays(ms,d).length?' · loading':''))}
+      ${tile('price','mtd','Price report',ap[0]?esc(ap[0].short)+' '+money2(rates[ap[0].id]?.sell||0):'—',ap.length>1?ap.slice(1,3).map(p=>esc(p.short)+' '+money2(rates[p.id]?.sell||0)).join(' · '):'selling rate today')}
+      ${tile('tanks','mtd','Tanks report',nf(S.tanks.reduce((a,t)=>a+stockOf(t),0),0)+' L',lowT?plural(lowT,'tank')+' low':plural(S.tanks.length,'tank')+' · all fine')}
+    </div></div></div>`;
+}
 function vDash(){
   const t=dayTotals(S.date), day=getDay(S.date);
+  ensureOilRange(S.date,S.date);
+  const oilToday=oilDayTotal(S.date);
+  /* O-5: the oils' margin belongs in the day's profit too */
+  const OL=oilLines(S.date,S.date), oilMargin=OL.reduce((a,l)=>a+l.net-l.cost,0);
   const prods=S.config.products.filter(p=>t.byProd[p.id]?.qty);
   const days=lastNDays(14);
   const slips=Object.values(day.shifts).reduce((a,s)=>a+(s.credit||[]).length,0);
   return `
   <div class="kpis">
-    ${kpi('blue','shift','Total Sales',money(t.fuel+t.other),nf(t.qty,0)+' L on '+dmy(S.date))}
+    ${kpi('blue','shift','Total Sales',money(t.fuel+t.other+oilToday),nf(t.qty,0)+' L'+(oilToday?' + '+money(oilToday)+' oils':'')+' on '+dmy(S.date))}
     ${kpi('teal','stock','Stock Value',money(stockValue()),'fuel held across '+plural(S.tanks.length,'tank'))}
     ${kpi('amber','expense','Total Expenses',money(t.expenses),plural((day.expenses||[]).length,'entry').replace('entrys','entries'))}
     ${kpi('red','credit','Pending Credits',money(outstanding()),plural(S.customers.length,'account')+' outstanding')}
   </div>
 
   <div class="stats">
-    ${stat('Collected today',money(t.received),'cash + card + UPI')}
+    ${stat('Collected today',money(t.received),'cash + '+LBL.card+' + '+LBL.upi)}
     ${t.costMissing
       ? stat('Gross margin','—','set a purchase rate to see this','wrn')
-      : stat('Gross margin',money(t.margin),'fuel + lubes, before expenses',t.margin>=0?'pos':'neg')}
+      : stat('Gross margin',money(t.margin+oilMargin),'fuel + lubes + oils, before expenses',t.margin+oilMargin>=0?'pos':'neg')}
     ${t.costMissing
       ? stat('Net for the day','—','purchase rate missing','wrn')
-      : stat('Net for the day',money(t.net),t.net>=0?'profit':'loss',t.net>=0?'pos':'neg')}
+      : stat('Net for the day',money(t.net+oilMargin),t.net+oilMargin>=0?'profit':'loss',t.net+oilMargin>=0?'pos':'neg')}
     ${stat('Credit given',money(t.credit),'on '+plural(slips,'slip'))}
     ${stat('Credit recovered',money(t.recovered),'from customers')}
     ${stat('Cash short / excess',diffTxt(t.diff),t.closed+' of '+S.config.shifts.length+' shifts closed',diffCls(t.diff))}
   </div>
+  ${limitBanner()}
+  ${vDashReports()}
 
   <div class="grid g23" style="margin-top:16px">
     <div class="panel" style="margin:0">
@@ -666,8 +750,8 @@ function vDash(){
       <div style="padding:2px 16px 16px;border-top:1px solid var(--line)">
         <div class="sectitle" style="margin-top:14px">Collections</div>
         <div class="kv"><span>Cash</span><span>${money(t.cash)}</span></div>
-        <div class="kv"><span>UPI</span><span>${money(t.upi)}</span></div>
-        <div class="kv"><span>Card</span><span>${money(t.card)}</span></div>
+        <div class="kv"><span>${LBL.card}</span><span>${money(t.card)}</span></div>
+        <div class="kv"><span>${LBL.upi}</span><span>${money(t.upi)}</span></div>
         <div class="kv"><span>Bank transfer</span><span>${money(t.bank)}</span></div>
         <div class="kv"><span>Credit</span><span>${money(t.credit)}</span></div>
         <div class="kv" style="border-top:1px solid var(--line);margin-top:6px;padding-top:7px"><span style="color:var(--ink)!important;font-weight:700">Total billed</span><span style="font-weight:700">${money(t.cash+t.card+t.upi+t.bank+t.credit)}</span></div>
@@ -684,7 +768,7 @@ function vDash(){
     <div class="ph"><h2>Shifts</h2><span class="hint">${dmy(S.date)}</span><span class="spacer"></span>
       <button class="btn sm" data-act="pdf-day">Day report PDF</button></div>
     <div class="pb tight"><div class="tw"><table>
-      <thead><tr><th>Shift</th><th>Operator</th><th class="r">Litres</th><th class="r">Sale value</th><th class="r">Cash</th><th class="r">UPI</th><th class="r">Card</th><th class="r">Bank</th><th class="r">Credit</th><th class="r">Short / excess</th><th></th></tr></thead>
+      <thead><tr><th>Shift</th><th>Operator</th><th class="r">Litres</th><th class="r">Sale value</th><th class="r">Cash</th><th class="r">${LBL.upi}</th><th class="r">${LBL.card}</th><th class="r">Bank</th><th class="r">Credit</th><th class="r">Expenses</th><th class="r">Short / excess</th><th></th></tr></thead>
       <tbody>${S.config.shifts.map(nm=>{
         const has=!!day.shifts[nm]; const x=shiftTotals(day,nm);
         return `<tr>
@@ -697,6 +781,7 @@ function vDash(){
           <td class="r num">${has?money(x.sh.card):'—'}</td>
           <td class="r num">${has?money(x.sh.bank):'—'}</td>
           <td class="r num">${has?money(x.credit):'—'}</td>
+          <td class="r num">${has?money(x.expenses):'—'}</td>
           <td class="r num ${has?diffCls(x.diff):''}">${has?diffTxt(x.diff):'—'}</td>
           <td class="r" style="white-space:nowrap">${has?`<button class="btn ghost sm" data-act="shiftreport" data-shift="${esc(nm)}">Report</button> `:''}<button class="btn ghost sm" data-act="goshift" data-shift="${esc(nm)}">${has?'Open':'Enter'}</button></td></tr>`;}).join('')}
       </tbody></table></div></div>
@@ -722,7 +807,8 @@ function vCashBook(){
         ${row('Opening cash in hand',money(c.opening))}
         ${row('Add: cash sales',money(c.T.cash))}
         ${row('Add: credit recovered in cash',money(c.recovCash))}
-        ${row('Less: expenses paid in cash','('+money(c.expCash).slice(1)+')')}
+        ${row('Less: expenses paid in cash (office)','('+money(c.expCash).slice(1)+')')}
+        ${c.expDrawer?row('Expenses paid from shift cash',`<span class="sub" title="Already out of the cash the shifts handed over">${money(c.expDrawer)} · already deducted</span>`):''}
         ${row('Less: deposited to bank','('+money(c.deposits).slice(1)+')')}
         <div class="rline big"><span>Closing cash in hand</span><span>${money(c.closing)}</span></div>
         ${c.counted===null?'<div class="rline"><span style="color:var(--ink-3)">Cash not counted yet</span><span>—</span></div>'
@@ -736,8 +822,8 @@ function vCashBook(){
       <div class="ph"><h2>Receipts by mode</h2><span class="hint">last 24 hours</span></div>
       <div style="padding-bottom:8px">
         ${row('Cash',money(c.T.cash))}
-        ${row('UPI',money(c.T.upi))}
-        ${row('Card',money(c.T.card))}
+        ${row(LBL.card,money(c.T.card))}
+        ${row(LBL.upi,money(c.T.upi))}
         ${row('Bank transfer',money(c.T.bank))}
         ${row('Credit (unpaid)',money(c.T.credit))}
         <div class="rline big"><span>Total received</span><span>${money(c.T.received+c.T.credit)}</span></div>
@@ -902,6 +988,134 @@ function niceStep(max){const raw=max/4,mag=Math.pow(10,Math.floor(Math.log10(raw
 function compact(v){return v>=1e7?'₹'+(v/1e7).toFixed(1)+'cr':v>=1e5?'₹'+(v/1e5).toFixed(1)+'L':v>=1000?'₹'+Math.round(v/1000)+'k':'₹'+Math.round(v);}
 
 /* ---------------- shift entry ---------------- */
+/* Tracker F-2: pick the customer and their vehicles come up; the slip carries
+   bill no., indent no., a rate that can differ from the board, a status and
+   a comment. O-3: going near or over the credit limit is said before Add. */
+function creditSlipForm(day){
+  const custs=S.customers.slice().sort((a,b)=>a.name.localeCompare(b.name));
+  const first=custs[0], tr=TR();
+  return `<div class="slipform" id="slipForm">
+    <div class="fr">
+      <label class="f"><span>Customer <b class="req">*</b></span><select id="cr_cust">${custs.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>
+      <label class="f"><span>Vehicle no.</span><select id="cr_veh">${vehicleOptions(first)}</select></label>
+      <label class="f" id="cr_vehotherwrap" hidden><span>Other vehicle no.</span><input type="text" id="cr_vehother" placeholder="TN 49 …"></label>
+      <label class="f"><span>Product</span><select id="cr_prod">${activeProducts().map(p=>`<option value="${esc(p.id)}">${esc(p.short)}</option>`).join('')}</select></label>
+      <label class="f"><span>Litres</span><input type="number" step="0.01" min="0" id="cr_qty" placeholder="0.00"></label>
+      <label class="f"><span>Rate ₹/L</span><input type="number" step="0.01" min="0" id="cr_rate" value="${num(day.rates[activeProducts()[0]?.id]?.sell)||''}" title="Today's rate. Change it for a customer on a special rate."></label>
+      <label class="f"><span>Amount ₹ <b class="req">*</b></span><input type="number" step="0.01" min="0" id="cr_amt" placeholder="auto"></label>
+    </div>
+    <div class="fr" style="margin-top:10px">
+      <label class="f"><span>Bill no.</span><input type="text" id="cr_slip" placeholder="e.g. 1284"></label>
+      ${tr?`<label class="f"><span>Indent no.</span><input type="text" id="cr_indent" placeholder="customer's indent"></label>
+      <label class="f"><span>Status</span><select id="cr_status">${SLIP_STATUS.map(x=>`<option>${x}</option>`).join('')}</select></label>`:''}
+      <label class="f grow"><span>Comments</span><input type="text" id="cr_note" maxlength="120" placeholder="driver, purpose …"></label>
+      <button class="btn" data-act="addcredit">Add credit sale</button>
+    </div>
+    <div class="limitwarn" id="cr_warn" hidden></div>
+  </div>`;
+}
+function vehicleOptions(c){
+  const v=vehiclesOf(c);
+  return (v.length?v.map(x=>`<option>${esc(x)}</option>`).join(''):'<option value="">— none on file —</option>')+
+    '<option value="__other">Other vehicle…</option>';
+}
+/* What the slip being typed does to the customer's limit. */
+function limitState(c,amt){
+  const limit=num(c?.limit); if(!c||!limit)return null;
+  const after=num(c.balance)+num(amt), pct=after/limit*100;
+  return {limit,after,pct,over:after>limit+0.005,near:pct>=80};
+}
+function slipLive(e){
+  const id=e&&e.target&&e.target.id;
+  const c=cust($('#cr_cust')?.value);
+  if(id==='cr_cust'){ const v=$('#cr_veh'); if(v)v.innerHTML=vehicleOptions(c); }
+  if(id==='cr_cust'||id==='cr_veh'){ const w=$('#cr_vehotherwrap'); if(w)w.hidden=$('#cr_veh')?.value!=='__other'; }
+  if(id==='cr_prod'){ const r=$('#cr_rate'); if(r)r.value=num(getDay(S.date).rates[$('#cr_prod').value]?.sell)||''; }
+  if(id==='cr_qty'||id==='cr_rate'||id==='cr_prod'){
+    const q=num($('#cr_qty')?.value), r=num($('#cr_rate')?.value), a=$('#cr_amt');
+    if(a&&q&&r)a.value=(q*r).toFixed(2);
+  }
+  const w=$('#cr_warn'); if(!w)return;
+  const st=limitState(c,$('#cr_amt')?.value);
+  if(!c){w.hidden=true;return;}
+  if(!st){ w.hidden=false; w.className='limitwarn'; w.innerHTML=`${esc(c.name)} owes <b>${money(c.balance)}</b> · no credit limit set`; return; }
+  w.hidden=false;
+  w.className='limitwarn'+(st.over?' bad':st.near?' warn':'');
+  w.innerHTML=st.over
+    ?`<b>Over the credit limit.</b> ${esc(c.name)} owes ${money(c.balance)}; this sale takes it to ${money(st.after)}, which is <b>${money(st.after-st.limit)}</b> over the limit of ${money(st.limit)}.${repo.canConfigure()?'':' Only an admin can allow it.'}`
+    :st.near?`<b>Near the credit limit.</b> ${esc(c.name)} will owe ${money(st.after)} of ${money(st.limit)} (${Math.round(st.pct)}%).`
+    :`${esc(c.name)} owes ${money(c.balance)} of a ${money(st.limit)} limit${num($('#cr_amt')?.value)?' · after this sale '+money(st.after):''}.`;
+}
+
+/* Tracker F-6 / F-12: the days, one row each — what was sold, how it was
+   paid, whether every shift is closed, when, and a comment. */
+const DS_DAYS=31;
+function dailyRows(from,to){
+  return Object.keys(S.days).filter(d=>d>=from&&d<=to).sort().reverse().map(d=>{
+    const day=S.days[d], T=dayTotals(d);
+    const names=Object.keys(day.shifts||{}); if(!names.length&&!(day.expenses||[]).length)return null;
+    const cfg=S.config.shifts||[];
+    const allClosed=cfg.length>0&&cfg.every(n=>day.shifts[n]&&day.shifts[n].closed);
+    const closedAt=names.map(n=>day.shifts[n].closedAtISO).filter(Boolean).sort().pop()||null;
+    const oil=oilDayTotal(d);
+    return {date:d,T,oil,total:T.fuel+T.other+oil,status:allClosed?'Closed':'Open',closedAt:allClosed?closedAt:null,note:day.note||''};
+  }).filter(Boolean);
+}
+function vDailyRecords(){
+  const to=S.date, from=shiftDate(to,-(DS_DAYS-1));
+  ensureLoaded(from,to); ensureOilRange(from,to);
+  const rows=dailyRows(from,to), pg=pageOf('daily',rows,10);
+  return `<div class="panel">
+    <div class="ph"><h2>Daily sales records</h2><span class="hint">${dmy(from)} – ${dmy(to)}</span></div>
+    <div class="pb tight"><div class="tw"><table id="dailyTable">
+      <thead><tr><th>Date</th><th class="r">Litres</th><th class="r">Total sales</th><th class="r">Collected</th><th class="r">Credit</th><th class="r">Expenses</th><th class="r">Short / excess</th><th>Status</th><th>Closed on</th><th>Comments</th><th></th></tr></thead>
+      <tbody>${pg.rows.map(r=>`<tr${r.date===S.date?' class="cur"':''}>
+        <td class="num nowrap"><b>${dmy(r.date)}</b></td><td class="r num">${nf(r.T.qty,0)}</td>
+        <td class="r num">${money(r.total)}</td><td class="r num">${money(r.T.received)}</td>
+        <td class="r num">${money(r.T.credit)}</td><td class="r num">${money(r.T.expenses)}</td>
+        <td class="r num ${diffCls(r.T.diff)}">${diffTxt(r.T.diff)}</td>
+        <td><span class="pill ${r.status==='Closed'?'ok':'wr'}">${r.status}</span></td>
+        <td class="num nowrap">${r.closedAt?esc(new Date(r.closedAt).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})):'—'}</td>
+        <td style="color:var(--ink-2);max-width:220px">${esc(r.note||'—')}</td>
+        <td class="r nowrap">${TR()&&inOpWindow(r.date)?`<button class="btn ghost sm" data-act="daynote" data-date="${r.date}" title="Comment">✎</button> `:''}<button class="btn ghost sm" data-act="openday" data-date="${r.date}">Open</button></td></tr>`).join('')
+        ||`<tr><td colspan="11" class="empty">${missingDays(from,to).length?'Loading…':'No sales recorded in these days.'}</td></tr>`}
+      </tbody></table></div>${pager(pg)}</div>
+  </div>`;
+}
+/* Read a period from the database once, in the background, if it has not
+   been read yet. Reports and the daily table call this from render. */
+function ensureLoaded(from,to){
+  if(!missingDays(from,to).length)return;
+  const key=from+'|'+to; S.loading=S.loading||{};
+  if(S.loading[key])return;                    /* in flight, or failed once: no retry loop */
+  S.loading[key]='busy';
+  repo.loadRange(from,to).then(d=>{
+    /* never overwrite a day already in memory: it may be fresher */
+    Object.entries(d).forEach(([k,v])=>{ if(!S.loadedDates.has(k))S.days[k]=v; });
+    markLoaded(from,to); delete S.loading[key]; render(); })
+    .catch(e=>{ S.loading[key]='failed'; toast(e.message||'Could not load that period.'); });
+}
+/* Oil bills by day, for the reports, the dashboard and the daily table. */
+function ensureOilRange(from,to){
+  if(S.oils==='missing')return;
+  const got=S.oilDayLoaded||(S.oilDayLoaded=new Set());
+  const miss=[]; for(let d=from;d<=to;d=shiftDate(d,1))if(!got.has(d))miss.push(d);
+  if(!miss.length)return;
+  const a=miss[0], b=miss[miss.length-1], key='oil|'+a+'|'+b;
+  S.loading=S.loading||{}; if(S.loading[key])return;
+  S.loading[key]='busy';
+  repo.loadOilSalesRange(a,b).then(list=>{
+    const by=S.oilDays||(S.oilDays={});
+    for(let d=a;d<=b;d=shiftDate(d,1)){ by[d]=[]; got.add(d); }
+    list.forEach(x=>(by[x.day]=by[x.day]||[]).push(x));
+    delete S.loading[key]; render();
+  }).catch(()=>{ S.loading[key]='failed'; });
+}
+/* forget one day's bills so the next read is fresh (after a bill or a cancel) */
+function dropOilDay(d){ S.oilDayLoaded?.delete(d); if(S.oilDays)delete S.oilDays[d]; Object.keys(S.loading||{}).forEach(k=>{ if(k.startsWith('oil|'))delete S.loading[k]; }); }
+const oilBillsOn=d=>(S.oilDays?.[d]||[]).filter(b=>!b.voided);
+const oilDayTotal=d=>oilBillsOn(d).reduce((a,b)=>a+num(b.grand),0);
+
 function vShift(){
   const day=getDay(S.date); const nm=S.shift;
   if(!day.shifts[nm])day.shifts[nm]=blankShift();
@@ -954,37 +1168,50 @@ function vShift(){
       </div>`:''}
       ${sh.closed&&sh.ratesAtClose?`<div class="setupnote">Valued at the rates this shift was closed at. Later rate revisions do not restate it.</div>`:''}
 
-      <div class="sectitle">Credit slips (udhaar)</div>
-      <div class="tw"><table><thead><tr><th>Customer</th><th>Vehicle</th><th>Slip no.</th><th class="r">Litres</th><th class="r">Amount</th><th></th></tr></thead>
+      <div class="sectitle">Credit sales (udhaar)</div>
+      <div class="tw"><table id="creditTable"><thead><tr><th>Customer</th><th>Vehicle</th><th>Bill no.</th><th>Indent no.</th><th class="r">Litres</th><th class="r">Rate</th><th class="r">Amount</th><th>Status</th><th>Comments</th><th></th></tr></thead>
         <tbody id="creditRows">${(sh.credit||[]).map(c=>{const cu=cust(c.cust);return `<tr>
-          <td>${esc(cu?cu.name:'Deleted account')}</td><td>${esc(c.vehicle||'—')}</td><td class="num">${esc(c.slip||'—')}</td>
-          <td class="r num">${c.qty?nf(c.qty,2):'—'}</td><td class="r num">${money(c.amount)}</td>
+          <td>${esc(cu?cu.name:'Deleted account')}</td><td class="num">${esc(c.vehicle||'—')}</td><td class="num">${esc(c.slip||'—')}</td>
+          <td class="num">${esc(c.indent||'—')}</td>
+          <td class="r num">${c.qty?nf(c.qty,2):'—'}</td><td class="r num">${c.rate!=null?nf(c.rate,2):(c.qty?nf(num(c.amount)/num(c.qty),2):'—')}</td>
+          <td class="r num">${money(c.amount)}</td>
+          <td>${c.status?`<span class="pill ${c.status==='Paid'?'ok':c.status==='Billed'?'':'wr'}">${esc(c.status)}</span>`:'—'}</td>
+          <td style="color:var(--ink-2)">${esc(c.note||'—')}</td>
           <td class="r">${ro?'':`<button class="x" data-act="delcredit" data-id="${esc(c.id)}" title="Remove slip">✕</button>`}</td></tr>`;}).join('')
-          ||'<tr><td colspan="6" class="empty">No credit sales in this shift.</td></tr>'}
+          ||'<tr><td colspan="10" class="empty">No credit sales in this shift.</td></tr>'}
         </tbody></table></div>
       ${(day.unassignedCredit||[]).length?`<div class="setupnote" style="border-color:var(--wrn,#caa)">
         <b>${plural(day.unassignedCredit.length,'slip')} on this day belongs to no shift</b> — the shift it was entered in was cleared.
         ${money(strayCredit(day))} is still owed and is counted in the day's credit.
-        <div class="tw" style="margin-top:8px"><table><thead><tr><th>Customer</th><th>Slip no.</th><th class="r">Amount</th><th></th></tr></thead>
+        <div class="tw" style="margin-top:8px"><table><thead><tr><th>Customer</th><th>Bill no.</th><th class="r">Amount</th><th></th></tr></thead>
         <tbody>${day.unassignedCredit.map(c=>{const cu=cust(c.cust);return `<tr>
           <td>${esc(cu?cu.name:'Deleted account')}</td><td class="num">${esc(c.slip||'—')}</td>
           <td class="r num">${money(c.amount)}</td>
           <td class="r"><button class="x" data-act="delcredit" data-id="${esc(c.id)}" title="Remove slip">✕</button></td></tr>`;}).join('')}
         </tbody></table></div></div>`:''}
-      ${ro?'':S.customers.length?`<div class="fr" style="margin-top:10px">
-        <label class="f"><span>Customer</span><select id="cr_cust">${S.customers.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>
-        <label class="f"><span>Product</span><select id="cr_prod">${activeProducts().map(p=>`<option value="${esc(p.id)}">${esc(p.short)}</option>`).join('')}</select></label>
-        <label class="f"><span>Litres</span><input type="number" step="0.01" id="cr_qty" placeholder="0.00"></label>
-        <label class="f"><span>Amount ₹</span><input type="number" step="0.01" id="cr_amt" placeholder="auto"></label>
-        <label class="f"><span>Slip no.</span><input type="text" id="cr_slip" placeholder="e.g. 1284"></label>
-        <button class="btn" data-act="addcredit">Add slip</button></div>`
-        :`<div class="setupnote">Add credit customers under the Credit tab first.</div>`}
+      ${ro?'':S.customers.length?creditSlipForm(day):`<div class="setupnote">Add credit customers under the Credit tab first.</div>`}
+
+      <div class="sectitle">Expenses paid from this shift's cash</div>
+      <div class="tw"><table id="shiftExpTable"><thead><tr><th>Type</th><th>Note</th><th class="r">Amount</th><th></th></tr></thead>
+        <tbody>${shiftExpList(day,nm).map(e=>`<tr><td>${esc(e.head)}</td><td style="color:var(--ink-2)">${esc(e.note||'—')}</td>
+          <td class="r num">${money(e.amount)}</td>
+          <td class="r">${repo.canConfigure()?`<button class="x" data-act="delexpense" data-id="${esc(e.id)}" title="Remove">✕</button>`:''}</td></tr>`).join('')
+          ||'<tr><td colspan="4" class="empty">Nothing paid out of this shift\'s cash.</td></tr>'}
+          ${t.expenses?`<tr class="totalrow"><td colspan="2">Total</td><td class="r num">${money(t.expenses)}</td><td></td></tr>`:''}
+        </tbody></table></div>
+      ${ro?'':TR()?`<div class="fr" style="margin-top:10px;max-width:820px">
+        <label class="f"><span>Expense type</span><select id="se_head">${(S.config.heads||[]).map(h=>`<option>${esc(h)}</option>`).join('')}</select></label>
+        <label class="f"><span>Amount ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="se_amt" placeholder="0"></label>
+        <label class="f"><span>Note</span><input type="text" id="se_note" placeholder="paid to / bill no."></label>
+        <button class="btn" data-act="addshiftexp">Add expense</button></div>
+        <div class="setupnote">Cash paid out of the drawer during this shift. It is counted in <b>Accounted</b>, so the short / excess stays right.</div>`
+        :`<div class="setupnote">Recording expenses against a shift needs the latest update (<code>supabase/fixes_tracker.sql</code>).</div>`}
 
       <div class="sectitle">Collections &amp; other sales</div>
       <div class="fr" style="max-width:820px">
         <label class="f"><span>Cash ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_cash" value="${sh.cash||''}" placeholder="0"${dis}></label>
-        <label class="f"><span>Card ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_card" value="${sh.card||''}" placeholder="0"${dis}></label>
-        <label class="f"><span>UPI ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_upi" value="${sh.upi||''}" placeholder="0"${dis}></label>
+        <label class="f"><span>${LBL.card} ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_card" value="${sh.card||''}" placeholder="0"${dis}></label>
+        <label class="f"><span>${LBL.upi} ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_upi" value="${sh.upi||''}" placeholder="0"${dis}></label>
         <label class="f"><span>Bank transfer ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_bank" value="${sh.bank||''}" placeholder="0"${dis}></label>
         <label class="f"><span>Lube / other sale ₹</span><input type="number" step="0.01" min="0" id="f_other" value="${sh.other?.amount||''}" placeholder="0"${dis}></label>
         <label class="f"><span>Cost of that ₹</span><input type="number" step="0.01" min="0" id="f_othercost" value="${sh.other?.cost||''}" placeholder="0"${dis}></label>
@@ -992,11 +1219,23 @@ function vShift(){
 
       <div class="meter" style="margin-top:14px">
         <div class="m"><b>Due</b><span id="mDue">${money(t.due)}</span></div>
-        <div class="m"><b>Collected</b><span id="mRecv" title="Cash, card, UPI and bank transfer. Credit slips are counted separately.">${money(t.collected)}</span></div>
+        <div class="m"><b>Collected</b><span id="mRecv" title="Cash, ${LBL.card}, ${LBL.upi} and bank transfer. Credit and expenses are counted separately.">${money(t.collected)}</span></div>
         <div class="m"><b>Credit</b><span class="d" id="mCredit">${money(t.credit)}</span></div>
-        <div class="m"><b>Accounted</b><span id="mAcct" title="Collected plus credit slips — this is what has to match the amount due.">${money(t.accounted)}</span></div>
+        <div class="m"><b>Expenses</b><span class="d" id="mExp" title="Cash paid out of this shift's drawer">${money(t.expenses)}</span></div>
+        <div class="m"><b>Accounted</b><span id="mAcct" title="Collected + credit + expenses paid from the drawer — this is what has to match the amount due.">${money(t.accounted)}</span></div>
         <div class="m" style="margin-left:auto"><b>Short / excess</b><span id="mDiff" style="color:${Math.abs(t.diff)<1?'var(--display-ink)':(t.diff<0?'#FF7A7A':'#7BE0A8')}">${t.diff>=0?'+':'−'}₹${nf(Math.abs(t.diff),2)}</span></div>
       </div>
+
+      <div class="sectitle">Cash closure</div>
+      ${TR()?`<div class="closure" id="cashClosure">
+        <label class="f"><span>Starting balance ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_float" value="${t.float||''}" placeholder="0"${dis}
+          title="Cash given to the cashier when the shift started (change float)"></label>
+        <div class="cbox"><span>Cash collected</span><b class="num" id="ccCash">${money2(num(sh.cash))}</b><i>from Collections, after expenses</i></div>
+        <div class="cbox"><span>Total available cash</span><b class="num" id="ccAvail">${money2(t.avail)}</b><i>starting balance + cash collected</i></div>
+        <label class="f"><span>Actual cash on hand ₹</span><input type="number" step="0.01" min="0" inputmode="decimal" id="f_counted" value="${t.counted===null?'':t.counted}" placeholder="count the drawer"${dis}></label>
+        <div class="cbox ${t.drawerDiff===null?'':Math.abs(t.drawerDiff)<1?'okb':'badb'}" id="ccDiffBox"><span>Excess / shortage</span>
+          <b class="num" id="ccDiff">${t.drawerDiff===null?'—':signed2(t.drawerDiff)}</b><i id="ccDiffNote">${t.drawerDiff===null?'not counted yet':Math.abs(t.drawerDiff)<1?'in balance':t.drawerDiff<0?'shortage':'excess'}</i></div>
+      </div>`:`<div class="setupnote">The cash closure needs the latest update (<code>supabase/fixes_tracker.sql</code>).</div>`}
 
       <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
         ${ro?(sh.closed?`<button class="btn ghost" data-act="shiftreport" data-shift="${esc(nm)}">View closing report</button>`:''):`
@@ -1006,7 +1245,8 @@ function vShift(){
           ?'<button class="btn ghost" data-act="clearshift" style="margin-left:auto">Clear this shift</button>':''}`}
       </div>
     </div>
-  </div>`;
+  </div>
+  ${vDailyRecords()}`;
 }
 
 /* ---------------- stock ---------------- */
@@ -1108,6 +1348,8 @@ function vStock(){
    bill goes on the customer's ledger like any other credit sale. Prices and
    stock are checked by the database (supabase/fixes_dec.sql). */
 const OIL_MODES=['Cash','UPI','Card','Credit'];
+/* F-20: one bill can be paid several ways at once */
+const SPLIT_MODES=['Cash','Card','UPI','Others','Credit'];
 const STD_OILS=['2T Oil','20/40 - 5 Lit','20/40 - 1 Lit','20/40 - 1/2 Lit','Racer - 2.5 Lit','Racer - 20 ml',
   'Racer - 40 ml','Racer 4 - 1 Lit','Racer 4 - 900 ml','Milcy - 5 Lit','Milcy - 1 Lit','Gear Oil - 5 Lit',
   'Gear Oil - 1/2 Lit','Brake Oil - 1/2 Lit','Cool-Guard','Hydraulic Oil','Skutex','Acid','Distilled Water',
@@ -1167,16 +1409,18 @@ function vOil(){
       <td class="num">#${x.bill}</td><td class="num">${esc(x.time)}</td>
       <td>${esc(x.name||'Walk-in')}${x.phone?`<div class="sub">${esc(x.phone)}</div>`:''}</td>
       <td style="color:var(--ink-2)">${esc(x.items.map(i=>nf(i.qty,0)+' × '+i.name).join(', '))}</td>
-      <td><span class="pill ${x.mode==='Credit'?'wr':''}">${esc(x.mode)}</span>${x.voided?' <span class="pill no">cancelled</span>':''}</td>
+      <td><span class="pill ${x.mode==='Credit'?'wr':''}" title="${esc(Object.entries(x.pay||{}).map(([k,v])=>k+' '+money2(v)).join(' · '))}">${esc(x.mode)}</span>${x.voided?' <span class="pill no">cancelled</span>':''}</td>
       <td class="r num">${money2(x.grand)}</td>
       <td class="r nowrap"><button class="btn ghost sm" data-act="oilbill" data-id="${esc(x.id)}">View</button>
         ${x.voided?'':`<button class="x" data-act="voidoil" data-id="${esc(x.id)}" title="Cancel this bill">✕</button>`}</td></tr>`).join('');
-  const byMode=OIL_MODES.map(m=>[m,live.filter(x=>x.mode===m).reduce((a,x)=>a+x.grand,0)]);
+  /* F-20.5: what came in, by tender, across every bill (a split bill counts in each part) */
+  const byMode=SPLIT_MODES.map(m=>[m,live.reduce((a,x)=>a+num(x.pay?.[m]),0)]);
   return `
   <div class="stats">
     ${stat('Oil sales',money(live.reduce((a,x)=>a+x.grand,0)),dmy(S.date),'pos')}
     ${stat('Bills',String(live.length),sales===null?'loading…':plural(live.length,'bill')+' today')}
     ${stat('Pieces sold',nf(live.reduce((a,x)=>a+x.items.reduce((b,i)=>b+num(i.qty),0),0),0),'across all bills')}
+    ${stat('Cash · Credit',money(byMode[0][1])+' · '+money(byMode[4][1]),'Card '+money(byMode[1][1])+' · UPI '+money(byMode[2][1])+' · Others '+money(byMode[3][1]))}
     ${stat('Out of stock',String(out),low?low+' running low':'of '+plural(oils.length,'oil'),out?'neg':'')}
   </div>
   <div class="grid g23 oilgrid" style="margin-top:16px">
@@ -1190,7 +1434,7 @@ function vOil(){
       </div>
       ${view==='products'
         ? (oils.length?`<div class="tw"><table id="oilTable">
-            <thead><tr><th>Product</th><th class="r">Price</th><th class="r">In stock</th><th class="r">Quantity</th></tr></thead>
+            <thead><tr><th>Product</th><th class="r">Unit price</th><th class="r">Stock</th><th class="r">Quantity · Add to cart</th></tr></thead>
             <tbody>${prodRows}</tbody></table></div>`
           :`<div class="empty">No oils yet. ${repo.canConfigure()?'Add them under <b>Settings → Lubricant oils</b>.':'Ask the owner to add them in Settings.'}</div>`)
         : `<div class="tw"><table id="billTable">
@@ -1231,59 +1475,115 @@ function openOilCheckout(){
   const lines=cartLines(); if(!lines.length)return toast('The cart is empty.');
   const total=cartTotal();
   const custs=S.customers.slice().sort((a,b)=>a.name.localeCompare(b.name));
+  const tr=TR(), cashier=getDay(S.date).shifts[S.shift]?.operator||'';
+  const custSel=`<label class="f span2" id="oc_custwrap" hidden><span>Credit customer <b class="req" title="Required">*</b></span><select id="oc_cust">
+        <option value="">Choose the account</option>${custs.map(c=>`<option value="${esc(c.id)}">${esc(c.name)} · due ${money(c.balance)}${num(c.limit)?' of '+money(c.limit):''}</option>`).join('')}</select></label>`;
   S.modal=wrapModal('Checkout',
     `<div class="fr two">
       <label class="f"><span>Customer name</span><input type="text" id="oc_name" maxlength="60" placeholder="walk-in"></label>
       <label class="f"><span>Customer phone</span><input type="tel" id="oc_phone" maxlength="15" inputmode="tel" placeholder="optional"></label>
-      <label class="f"><span>Discount ₹</span><input type="number" id="oc_disc" min="0" step="1" value="0" data-total="${total}"></label>
+      ${tr?`<label class="f"><span>Customer email</span><input type="email" id="oc_email" maxlength="120" placeholder="optional"></label>
+      <label class="f"><span>Cashier</span><input type="text" id="oc_cashier" maxlength="60" value="${esc(cashier)}" placeholder="who billed"></label>
+      <label class="f"><span>Discount %</span><input type="number" id="oc_pct" min="0" max="100" step="0.5" value="0" data-total="${total}"></label>
+      <div class="f"><span>Discount ₹</span><div class="ro num" id="oc_pctv">${money2(0)}</div></div>`
+      :`<label class="f"><span>Discount ₹</span><input type="number" id="oc_disc" min="0" step="1" value="0" data-total="${total}"></label>
       <label class="f"><span>Payment mode <b class="req" title="Required">*</b></span><select id="oc_mode">
-        <option value="">Select mode</option>${OIL_MODES.map(m=>`<option>${m}</option>`).join('')}</select></label>
-      <label class="f span2" id="oc_custwrap" hidden><span>Credit customer <b class="req" title="Required">*</b></span><select id="oc_cust">
-        <option value="">Choose the account</option>${custs.map(c=>`<option value="${esc(c.id)}">${esc(c.name)} · due ${money(c.balance)}</option>`).join('')}</select></label>
+        <option value="">Select mode</option>${OIL_MODES.map(m=>`<option>${m}</option>`).join('')}</select></label>`}
+      ${tr?'':custSel}
     </div>
     <div class="tw boxed"><table>
-      <thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead>
+      <thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Amount</th></tr></thead>
       <tbody>${lines.map(l=>`<tr><td>${esc(l.o.name)}</td><td class="r num">${l.q}</td><td class="r num">${money2(l.o.price)}</td><td class="r num">${money2(l.amt)}</td></tr>`).join('')}</tbody>
     </table></div>
     <div class="sumbox">
       <div><span>Total amount</span><span class="num">${money2(total)}</span></div>
       <div><span>Discount</span><span class="num" id="oc_discv">−${money2(0)}</span></div>
-      <div class="grand"><span>Grand total</span><span class="num" id="oc_grand">${money2(total)}</span></div>
-    </div>`,
+      <div class="grand"><span>Grand total</span><span class="num" id="oc_grand" data-grand="${total}">${money2(total)}</span></div>
+    </div>
+    ${tr?`<div class="sectitle" style="margin-top:14px">Payment — split it any way</div>
+    <div class="splitpay">${SPLIT_MODES.map(m=>`<label class="f"><span>${m}</span><input type="number" min="0" step="0.01" inputmode="decimal" id="oc_pay_${m}" data-pay="${m}" value="${m==='Cash'?total.toFixed(2):''}" placeholder="0"></label>`).join('')}</div>
+    <div class="paystate" id="oc_paystate">Paid ${money2(total)} of ${money2(total)} · balanced</div>
+    <div class="fr two">${custSel}</div>`:''}`,
     `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="oilsubmit">Submit bill</button>`);
   render();
 }
+/* the grand total as the form stands */
+function checkoutGrand(){
+  const g=$('#oc_grand'); const total=num($('#oc_pct')?.dataset.total||$('#oc_disc')?.dataset.total);
+  let disc=0;
+  if($('#oc_pct')){ const p=Math.min(100,Math.max(0,num($('#oc_pct').value))); disc=r2(total*p/100); }
+  else disc=Math.min(total,Math.max(0,num($('#oc_disc')?.value)));
+  return {total,disc,grand:r2(total-disc)};
+}
 function checkoutLive(e){
-  if(e.target.id==='oc_mode'){ const w=$('#oc_custwrap'); if(w)w.hidden=e.target.value!=='Credit'; }
-  if(e.target.id==='oc_cust'){ const c=cust(e.target.value), n=$('#oc_name'); if(c&&n&&!n.value.trim())n.value=c.name; }
-  if(e.target.id==='oc_disc'){
-    const t=num(e.target.dataset.total), d=Math.max(0,num(e.target.value));
-    const dv=$('#oc_discv'), g=$('#oc_grand');
-    if(dv)dv.textContent='−'+money2(Math.min(d,t)); if(g)g.textContent=money2(Math.max(0,t-d));
+  const id=e.target.id;
+  if(id==='oc_mode'){ const w=$('#oc_custwrap'); if(w)w.hidden=e.target.value!=='Credit'; }
+  if(id==='oc_cust'){ const c=cust(e.target.value), n=$('#oc_name'); if(c&&n&&!n.value.trim())n.value=c.name; }
+  if(id==='oc_disc'||id==='oc_pct'){
+    const {disc,grand}=checkoutGrand(), before=num($('#oc_grand')?.dataset.grand);
+    const dv=$('#oc_discv'), g=$('#oc_grand'), pv=$('#oc_pctv');
+    if(dv)dv.textContent='−'+money2(disc); if(pv)pv.textContent=money2(disc);
+    if(g){ g.textContent=money2(grand); g.dataset.grand=grand; }
+    /* keep the split whole: the cash part takes up the change in discount */
+    const cash=$('#oc_pay_Cash'); if(cash){ cash.value=Math.max(0,r2(num(cash.value)+grand-before)).toFixed(2); }
+  }
+  if($('#oc_paystate')){
+    const {grand}=checkoutGrand();
+    const paid=r2(SPLIT_MODES.reduce((a,m)=>a+num($('#oc_pay_'+m)?.value),0)), left=r2(grand-paid);
+    const ps=$('#oc_paystate');
+    ps.className='paystate'+(Math.abs(left)<0.01?'':' bad');
+    ps.textContent='Paid '+money2(paid)+' of '+money2(grand)+(Math.abs(left)<0.01?' · balanced':left>0?' · '+money2(left)+' still to collect':' · '+money2(-left)+' more than the bill');
+    const w=$('#oc_custwrap'); if(w)w.hidden=!(num($('#oc_pay_Credit')?.value)>0);
   }
 }
 function submitOilBill(){
   const lines=cartLines(); if(!lines.length){S.modal=null;render();return toast('The cart is empty.');}
-  const total=cartTotal(), disc=num($('#oc_disc').value), mode=$('#oc_mode').value;
-  if(disc<0)return bad('#oc_disc','The discount cannot be negative.');
-  if(disc>total)return bad('#oc_disc','The discount cannot be more than the bill, '+money2(total)+'.');
-  if(!mode)return bad('#oc_mode','Choose how the customer paid.');
-  const custId=mode==='Credit'?$('#oc_cust').value:'';
-  if(mode==='Credit'&&!custId)return bad('#oc_cust','Choose the credit account to put this bill on.');
-  if(mode==='Credit'){
-    const c=cust(custId), after=num(c?.balance)+total-disc;
-    if(c&&num(c.limit)>0&&after>num(c.limit)){
-      if(!repo.canConfigure())return toast(c.name+' would go over the credit limit of '+money(c.limit)+'. Ask the owner or a manager.');
-      if(!confirm(c.name+' would owe '+money(after)+', over the limit of '+money(c.limit)+'.\n\nBill it anyway?'))return;
+  const total=cartTotal(), tr=TR()&&!!$('#oc_pct');
+  const {disc,grand}=checkoutGrand();
+  let sale;
+  if(tr){
+    const pct=num($('#oc_pct').value);
+    if(pct<0||pct>100)return bad('#oc_pct','The discount must be between 0 and 100%.');
+    const pay={}; let paid=0;
+    for(const m of SPLIT_MODES){ const v=num($('#oc_pay_'+m)?.value); if(v<0)return bad('#oc_pay_'+m,'A payment cannot be negative.'); if(v>0){pay[m]=r2(v);paid+=v;} }
+    if(!Object.keys(pay).length)return bad('#oc_pay_Cash','Enter how the customer paid.');
+    if(Math.abs(r2(paid)-grand)>0.009)return toast('The payments add up to '+money2(paid)+', but the bill is '+money2(grand)+'.');
+    const email=$('#oc_email').value.trim();
+    if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return bad('#oc_email','That email does not look right.');
+    const custId=pay.Credit?$('#oc_cust').value:'';
+    if(pay.Credit&&!custId)return bad('#oc_cust','Choose the credit account for the credit part.');
+    if(pay.Credit){
+      const c=cust(custId), st=limitState(c,pay.Credit);
+      if(st&&st.over){
+        if(!repo.canConfigure())return toast(c.name+' would go over the credit limit of '+money(st.limit)+'. Ask an admin.');
+        if(!confirm(c.name+' would owe '+money(st.after)+', over the limit of '+money(st.limit)+'.\n\nBill it anyway?'))return;
+      }
     }
+    sale={customer_name:$('#oc_name').value.trim(),phone:$('#oc_phone').value.trim(),email,
+      cashier:$('#oc_cashier').value.trim(),discount_pct:pct,payments:pay,customer_id:custId||null,
+      mode:Object.keys(pay).length>1?'Split':Object.keys(pay)[0],items:lines.map(l=>({oil_id:l.o.id,qty:l.q}))};
+  }else{
+    const mode=$('#oc_mode').value;
+    if(num($('#oc_disc').value)<0)return bad('#oc_disc','The discount cannot be negative.');
+    if(num($('#oc_disc').value)>total)return bad('#oc_disc','The discount cannot be more than the bill, '+money2(total)+'.');
+    if(!mode)return bad('#oc_mode','Choose how the customer paid.');
+    const custId=mode==='Credit'?$('#oc_cust').value:'';
+    if(mode==='Credit'&&!custId)return bad('#oc_cust','Choose the credit account to put this bill on.');
+    if(mode==='Credit'){
+      const c=cust(custId), st=limitState(c,grand);
+      if(st&&st.over){
+        if(!repo.canConfigure())return toast(c.name+' would go over the credit limit of '+money(c.limit)+'. Ask an admin.');
+        if(!confirm(c.name+' would owe '+money(st.after)+', over the limit of '+money(c.limit)+'.\n\nBill it anyway?'))return;
+      }
+    }
+    sale={customer_name:$('#oc_name').value.trim(),phone:$('#oc_phone').value.trim(),mode,
+      customer_id:custId||null,discount:disc,items:lines.map(l=>({oil_id:l.o.id,qty:l.q}))};
   }
-  const sale={customer_name:$('#oc_name').value.trim(),phone:$('#oc_phone').value.trim(),mode,
-    customer_id:custId||null,discount:disc,items:lines.map(l=>({oil_id:l.o.id,qty:l.q}))};
   let res=null;
   return mutate(async()=>{
     res=await repo.recordOilSale(S.date,sale);
     S.oilCart={}; S.modal=null;
-    await reloadOils();
+    await reloadOils(); dropOilDay(S.date);
   },'').then(ok=>{
     if(!ok||!res)return;
     toast('Bill #'+res.bill_no+' saved · '+money2(res.grand_total));
@@ -1302,7 +1602,9 @@ function openOilBill(id){
         <div><span>Date</span><b>${dmy(x.day)} · ${esc(x.time)}</b></div>
         <div><span>Customer</span><b>${esc(x.name||'Walk-in')}</b></div>
         ${x.phone?`<div><span>Phone</span><b>${esc(x.phone)}</b></div>`:''}
-        <div><span>Paid by</span><b>${esc(x.mode)}</b></div>
+        ${x.email?`<div><span>Email</span><b>${esc(x.email)}</b></div>`:''}
+        ${x.cashier?`<div><span>Cashier</span><b>${esc(x.cashier)}</b></div>`:''}
+        <div class="span2"><span>Paid by</span><b>${esc(Object.entries(x.pay||{}).map(([k,v])=>k+' '+money2(v)).join(' · ')||x.mode)}</b></div>
       </div>
       <div class="tw boxed"><table>
         <thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Price</th><th class="r">GST</th><th class="r">Amount</th></tr></thead>
@@ -1310,7 +1612,7 @@ function openOilBill(id){
           <td class="r num">${nf(num(i.gst),0)}%</td><td class="r num">${money2(i.amount)}</td></tr>`).join('')}</tbody></table></div>
       <div class="sumbox">
         <div><span>Total amount</span><span class="num">${money2(x.total)}</span></div>
-        ${x.discount?`<div><span>Discount</span><span class="num">−${money2(x.discount)}</span></div>`:''}
+        ${x.discount?`<div><span>Discount${x.pct!=null?' ('+nf(x.pct,x.pct%1?1:0)+'%)':''}</span><span class="num">−${money2(x.discount)}</span></div>`:''}
         <div class="grand"><span>Grand total</span><span class="num">${money2(x.grand)}</span></div>
       </div>
       <div class="setupnote">Prices include GST.</div>
@@ -1332,7 +1634,9 @@ async function pdfOilBill(id){
     {k:'Bill no.',v:'#'+x.bill,s:dmy(x.day),tint:[236,242,251],ink:BLUE}
   ]);
   y=pdfSec(doc,y,'Customer');
-  y=pdfRows(doc,y,[['Name',x.name||'Walk-in'],...(x.phone?[['Phone',x.phone]]:[]),['Payment mode',x.mode]]);
+  y=pdfRows(doc,y,[['Name',x.name||'Walk-in'],...(x.phone?[['Phone',x.phone]]:[]),...(x.email?[['Email',x.email]]:[]),
+    ...(x.cashier?[['Cashier',x.cashier]]:[]),
+    ...Object.entries(x.pay||{}).map(([k,v])=>['Paid by '+k,R2(v)])]);
   y=pdfSec(doc,y,'Items');
   y=pdfTable(doc,y,['#','Product','SKU','Qty','Price','GST','Amount'],
     [...x.items.map((i,k)=>[String(k+1),i.name,i.sku||'',nf(i.qty,0),R2(i.price),nf(num(i.gst),0)+'%',R2(i.amount)]),
@@ -1340,7 +1644,7 @@ async function pdfOilBill(id){
     {0:{cellWidth:24},3:{halign:'right',cellWidth:40},4:{halign:'right',cellWidth:70},5:{halign:'right',cellWidth:40},6:{halign:'right',cellWidth:80}});
   y=pdfRows(doc,y,[
     ['Total amount',R2(x.total)],
-    ...(x.discount?[['Discount','- '+R2(x.discount)]]:[]),
+    ...(x.discount?[['Discount'+(x.pct!=null?' ('+x.pct+'%)':''),'- '+R2(x.discount)]]:[]),
     ['Grand total',R2(x.grand),true],
     ['Rupees '+inWords(Math.round(x.grand))+' only',''],
     ['Prices include GST.','']
@@ -1578,74 +1882,169 @@ function saveOilStock(id){
 }
 
 /* ---------------- credit ---------------- */
+/* Customers the forecourt should know about before the next sale (O-3,
+   F-13.4): over the credit limit, or within 20% of it. */
+function limitAlerts(){
+  const over=[], near=[];
+  S.customers.forEach(c=>{ const l=num(c.limit); if(!l)return; const pct=num(c.balance)/l*100;
+    if(num(c.balance)>l+0.005)over.push(c); else if(pct>=80)near.push(c); });
+  return {over,near};
+}
+function limitBanner(){
+  const {over,near}=limitAlerts(); if(!over.length&&!near.length)return '';
+  return `<div class="banner ${over.length?'bad':'warn'}" id="limitBanner">
+    ${over.length?`<div><b>${plural(over.length,'customer')} over the credit limit:</b> ${over.map(c=>esc(c.name)+' ('+money(num(c.balance)-num(c.limit))+' over)').join(', ')}.</div>`:''}
+    ${near.length?`<div><b>Near the limit:</b> ${near.map(c=>esc(c.name)+' ('+Math.round(num(c.balance)/num(c.limit)*100)+'%)').join(', ')}.</div>`:''}
+  </div>`;
+}
+const custMatch=(c,q)=>!q||[c.name,c.phone,c.vehicle,c.email,c.address].join(' ').toLowerCase().includes(q);
 function vCredit(){
   const day=getDay(S.date);
-  const over=S.customers.filter(c=>num(c.limit)>0&&num(c.balance)>num(c.limit)).length;
+  const {over}=limitAlerts();
+  const q=(S.custQuery||'').trim().toLowerCase();
+  const list=S.customers.slice().sort((a,b)=>num(b.balance)-num(a.balance)).filter(c=>custMatch(c,q));
+  const pg=pageOf('credcust',list);
+  const pays=(day.payments||[]);
   return `
+  ${limitBanner()}
   <div class="stats">
     ${stat('Total outstanding',money(outstanding()),S.customers.length+' accounts',outstanding()>0?'wrn':'')}
-    ${stat('Recovered today',money((day.payments||[]).reduce((a,b)=>a+num(b.amount),0)),(day.payments||[]).length+' receipts')}
+    ${stat('Recovered today',money(pays.reduce((a,b)=>a+num(b.amount),0)),pays.length+' receipts')}
     ${stat('Issued today',money(dayTotals(S.date).credit),'credit sales')}
-    ${stat('Over limit',String(over),over?'accounts need attention':'all within limit',over?'neg':'pos')}
+    ${stat('Over limit',String(over.length),over.length?'accounts need attention':'all within limit',over.length?'neg':'pos')}
   </div>
 
   <div class="panel">
     <div class="ph"><h2>Credit accounts</h2><span class="spacer"></span>
+      <input type="search" id="custSearch" class="search" placeholder="Search name, phone, vehicle…" value="${esc(S.custQuery||'')}" aria-label="Search customers">
       <button class="btn sm" data-act="newcust">Add customer</button>
+      <button class="btn ghost sm" data-act="openrep" data-r="credit" data-range="mtd">Credit sales report</button>
       <button class="btn ghost sm" data-act="export-credit">Export CSV</button></div>
-    <div class="pb tight"><div class="tw"><table>
-      <thead><tr><th>Customer</th><th>Vehicle</th><th>Phone</th><th class="r">Limit</th><th class="r">Outstanding</th><th class="r">Used</th><th></th></tr></thead>
-      <tbody>${S.customers.length?S.customers.slice().sort((a,b)=>num(b.balance)-num(a.balance)).map(c=>{
+    <div class="pb tight"><div class="tw"><table id="credTable">
+      <thead><tr><th>Customer</th><th>Vehicles</th><th>Phone</th><th class="r">Limit</th><th class="r">Outstanding</th><th class="r">Used</th><th></th></tr></thead>
+      <tbody>${pg.rows.map(c=>{
         const pct=num(c.limit)>0?Math.min(100,num(c.balance)/num(c.limit)*100):0;
+        const v=vehiclesOf(c);
         return `<tr>
-        <td><b>${esc(c.name)}</b></td><td class="num">${esc(c.vehicle||'—')}</td><td class="num">${esc(c.phone||'—')}</td>
+        <td><b>${esc(c.name)}</b>${c.address?`<div class="sub">${esc(c.address)}</div>`:''}</td>
+        <td class="num">${v.length?esc(v.slice(0,2).join(', '))+(v.length>2?` <span class="sub">+${v.length-2}</span>`:''):'—'}</td>
+        <td class="num">${esc(c.phone||'—')}</td>
         <td class="r num">${num(c.limit)?money(c.limit):'—'}</td>
         <td class="r num ${num(c.balance)>0?'wrn':''}">${money(c.balance)}</td>
-        <td class="r" style="width:110px">${num(c.limit)?`<div class="gauge" style="margin:0"><div class="gfill" style="width:${pct}%;background:${pct>=100?'var(--bad)':pct>80?'var(--warn)':'var(--c0)'}"></div></div>`:'—'}</td>
+        <td class="r" style="width:110px">${num(c.limit)?`<div class="gauge" style="margin:0" title="${Math.round(num(c.balance)/num(c.limit)*100)}% of the limit"><div class="gfill" style="width:${pct}%;background:${pct>=100?'var(--bad)':pct>80?'var(--warn)':'var(--c0)'}"></div></div>`:'—'}</td>
         <td class="r" style="white-space:nowrap">
           <button class="btn ghost sm" data-act="ledger" data-id="${esc(c.id)}">Ledger</button>
           <button class="btn ghost sm" data-act="pay" data-id="${esc(c.id)}">Receive</button></td></tr>`;}).join('')
-        :'<tr><td colspan="7" class="empty">No credit accounts yet. Add your regular fleet and cab customers here.</td></tr>'}
-      </tbody></table></div></div>
+        ||`<tr><td colspan="7" class="empty">${S.customers.length?'No customer matches that search.':'No credit accounts yet. Add your regular fleet and cab customers here.'}</td></tr>`}
+      </tbody></table></div>${pager(pg)}</div>
   </div>
 
   <div class="panel">
-    <div class="ph"><h2>Receipts on ${dmy(S.date)}</h2></div>
+    <div class="ph"><h2>Payments received on ${dmy(S.date)}</h2></div>
     <div class="pb tight"><div class="tw"><table>
-      <thead><tr><th>Customer</th><th>Mode</th><th>Note</th><th class="r">Amount</th><th></th></tr></thead>
-      <tbody>${(day.payments||[]).map(p=>`<tr><td>${esc(cust(p.cust)?.name||'—')}</td><td>${esc(p.mode)}</td><td>${esc(p.note||'—')}</td>
+      <thead><tr><th>Customer</th><th>Mode</th><th>Received by</th><th>Note</th><th class="r">Amount</th><th></th></tr></thead>
+      <tbody>${pays.map(p=>`<tr><td>${esc(cust(p.cust)?.name||'—')}</td><td>${esc(p.mode)}</td><td>${esc(p.by||'—')}</td><td>${esc(p.note||'—')}</td>
         <td class="r num">${money(p.amount)}</td>
         <td class="r" style="white-space:nowrap">
+          <button class="btn ghost sm" data-act="openday" data-date="${esc(S.date)}" title="Open this day's sales entry and closure">Day closure</button>
           <button class="btn ghost sm" data-act="payreceipt" data-id="${esc(p.id)}" data-cust="${esc(p.cust)}">Receipt</button>
           <button class="x" data-act="delpay" data-id="${esc(p.id)}">✕</button></td></tr>`).join('')
-        ||'<tr><td colspan="5" class="empty">No payments received on this date.</td></tr>'}
+        ||'<tr><td colspan="6" class="empty">No payments received on this date.</td></tr>'}
       </tbody></table></div></div>
   </div>`;
 }
 
+/* ---------------- customers (tracker F-14) ---------------- */
+function vCustomers(){
+  const q=(S.custQuery||'').trim().toLowerCase();
+  const list=S.customers.slice().sort((a,b)=>a.name.localeCompare(b.name)).filter(c=>custMatch(c,q));
+  const pg=pageOf('customers',list);
+  const {over,near}=limitAlerts();
+  return `
+  ${limitBanner()}
+  <div class="stats">
+    ${stat('Customers',String(S.customers.length),'credit accounts')}
+    ${stat('Total outstanding',money(outstanding()),'across all accounts',outstanding()>0?'wrn':'')}
+    ${stat('Over limit',String(over.length),near.length?near.length+' near the limit':'',over.length?'neg':'pos')}
+    ${stat('Opening balances',money(S.customers.reduce((a,c)=>a+num(c.opening),0)),'brought forward')}
+  </div>
+  <div class="panel">
+    <div class="ph"><h2>Customers</h2><span class="spacer"></span>
+      <input type="search" id="custSearch" class="search" placeholder="Search name, phone, vehicle, email…" value="${esc(S.custQuery||'')}" aria-label="Search customers">
+      <button class="btn sm" data-act="newcust">Add customer</button></div>
+    <div class="pb tight"><div class="tw"><table id="custTable">
+      <thead><tr><th>Customer</th><th>Phone</th><th>Email</th><th>Vehicles</th><th class="r">Limit</th><th class="r">Opening</th><th class="r">Outstanding</th><th></th></tr></thead>
+      <tbody>${pg.rows.map(c=>{const v=vehiclesOf(c), st=limitState(c,0);return `<tr>
+        <td><b>${esc(c.name)}</b>${c.address?`<div class="sub">${esc(c.address)}</div>`:''}</td>
+        <td class="num">${esc(c.phone||'—')}</td><td>${esc(c.email||'—')}</td>
+        <td class="num">${v.length?esc(v.join(', ')):'—'}</td>
+        <td class="r num">${num(c.limit)?money(c.limit):'—'}</td>
+        <td class="r num">${money(c.opening)}</td>
+        <td class="r num ${st&&st.over?'neg':num(c.balance)>0?'wrn':''}">${money(c.balance)}${st&&st.over?' <span class="pill no">over</span>':st&&st.near?' <span class="pill wr">near</span>':''}</td>
+        <td class="r nowrap"><button class="btn ghost sm" data-act="viewcust" data-id="${esc(c.id)}">View</button>
+          <button class="btn ghost sm" data-act="editcust" data-id="${esc(c.id)}">Edit</button></td></tr>`;}).join('')
+        ||`<tr><td colspan="8" class="empty">${S.customers.length?'No customer matches that search.':'No customers yet.'}</td></tr>`}
+      </tbody></table></div>${pager(pg)}</div>
+  </div>`;
+}
+function openCustView(id){
+  const c=cust(id); if(!c)return;
+  const v=vehiclesOf(c), st=limitState(c,0);
+  S.modal=wrapModal(esc(c.name),
+    `<div class="kvgrid">
+      <div><span>Phone</span><b>${esc(c.phone||'—')}</b></div>
+      <div><span>Email</span><b>${esc(c.email||'—')}</b></div>
+      <div class="span2"><span>Address</span><b>${esc(c.address||'—')}</b></div>
+      <div class="span2"><span>Vehicles</span><b>${v.length?esc(v.join(', ')):'—'}</b></div>
+      <div><span>Credit limit</span><b>${num(c.limit)?money(c.limit):'none'}</b></div>
+      <div><span>Opening balance</span><b>${money(c.opening)}</b></div>
+      <div><span>Outstanding now</span><b class="${st&&st.over?'neg':''}">${money(c.balance)}</b></div>
+      <div><span>Last entry</span><b>${c.lastDay?dmy(c.lastDay):'—'}</b></div>
+    </div>
+    ${st&&st.over?`<div class="banner bad" style="margin-top:12px"><b>Over the limit</b> by ${money(num(c.balance)-num(c.limit))}.</div>`
+      :st&&st.near?`<div class="banner warn" style="margin-top:12px"><b>Near the limit:</b> ${Math.round(st.pct)}% used.</div>`:''}`,
+    `<button class="btn ghost" data-act="closemodal">Close</button>
+     <button class="btn ghost" data-act="editcust" data-id="${esc(c.id)}">Edit</button>
+     <button class="btn ghost" data-act="ledger" data-id="${esc(c.id)}">Ledger</button>
+     <button class="btn" data-act="pay" data-id="${esc(c.id)}">Receive payment</button>`);
+  render();
+}
+
 /* ---------------- expenses ---------------- */
+/* Tracker F-3: an "Add expense type" button here, for the manager too.
+   O-1 / F-8: a cash expense says which shift's drawer paid it, and that shift
+   counts it as accounted. */
 function vExpense(){
   const day=getDay(S.date), from=monthStart(S.date), to=S.date;
+  ensureLoaded(from,to);
   const rows=[]; let total=0; const byHead={};
   Object.keys(S.days).filter(d=>d>=from&&d<=to).sort().forEach(d=>{
     (S.days[d].expenses||[]).forEach(e=>{rows.push({...e,date:d});total+=num(e.amount);addHead(byHead,e.head,num(e.amount));});
   });
   rows.reverse();
+  const pg=pageOf('exprecent',rows,15);
+  const shifts=S.config.shifts||[];
   return `
   <div class="panel">
-    <div class="ph"><h2>Add expense</h2><span class="hint">${dmy(S.date)}</span></div>
-    <div class="pb"><div class="fr" style="max-width:700px">
-      <label class="f"><span>Head</span><select id="ex_head">${(S.config.heads||[]).map(h=>`<option>${esc(h)}</option>`).join('')}</select></label>
+    <div class="ph"><h2>Add expense</h2><span class="hint">${dmy(S.date)}</span><span class="spacer"></span>
+      <button class="btn ghost sm" data-act="addexphead">+ Add expense type</button></div>
+    <div class="pb"><div class="fr" style="max-width:980px">
+      <label class="f"><span>Expense type</span><select id="ex_head">${(S.config.heads||[]).map(h=>`<option>${esc(h)}</option>`).join('')}</select></label>
       <label class="f"><span>Paid by</span><select id="ex_mode">${PAYMODES.map(m=>`<option>${esc(m)}</option>`).join('')}</select></label>
+      ${TR()?`<label class="f"><span>Paid from</span><select id="ex_shift" title="Cash taken from a shift's drawer is counted in that shift's short / excess">
+        <option value="" selected>Office / owner (not a shift)</option>
+        ${shifts.map(n=>`<option value="${esc(n)}">${esc(n)} shift cash drawer</option>`).join('')}</select></label>`:''}
       <label class="f"><span>Amount ₹</span><input type="number" step="0.01" id="ex_amt" placeholder="0"></label>
       <label class="f"><span>Note</span><input type="text" id="ex_note" placeholder="paid to / bill no."></label>
       <button class="btn" data-act="addexpense">Add</button>
     </div>
+    ${TR()?'<div class="setupnote">A cash expense paid from a shift\'s drawer is counted in that shift on Sales Entry, so its short / excess stays right. Paid by anything other than cash, it is not taken from a drawer.</div>':''}
     <div class="tw" style="margin-top:12px"><table>
-      <thead><tr><th>Head</th><th>Paid by</th><th>Note</th><th class="r">Amount</th><th></th></tr></thead>
-      <tbody>${(day.expenses||[]).map(e=>`<tr><td>${esc(e.head)}</td><td><span class="pill">${esc(e.mode||'Cash')}</span></td><td>${esc(e.note||'—')}</td><td class="r num">${money(e.amount)}</td>
+      <thead><tr><th>Type</th><th>Paid by</th>${TR()?'<th>From</th>':''}<th>Note</th><th class="r">Amount</th><th></th></tr></thead>
+      <tbody>${(day.expenses||[]).map(e=>`<tr><td>${esc(e.head)}</td><td><span class="pill">${esc(e.mode||'Cash')}</span></td>
+        ${TR()?`<td>${e.shift?esc(e.shift)+' shift':'<span class="sub">office</span>'}</td>`:''}<td>${esc(e.note||'—')}</td><td class="r num">${money(e.amount)}</td>
         <td class="r"><button class="x" data-act="delexpense" data-id="${esc(e.id)}">✕</button></td></tr>`).join('')
-        ||'<tr><td colspan="5" class="empty">Nothing spent on this date yet.</td></tr>'}</tbody></table></div>
+        ||`<tr><td colspan="${TR()?6:5}" class="empty">Nothing spent on this date yet.</td></tr>`}</tbody></table></div>
     </div>
   </div>
 
@@ -1653,7 +2052,7 @@ function vExpense(){
     <div class="panel" style="margin:0">
       <div class="ph"><h2>Month to date</h2><span class="hint">${dmy(from)} – ${dmy(to)}</span></div>
       <div class="pb tight"><div class="tw"><table id="headTable">
-        <thead><tr><th>Head</th><th class="r">Amount</th><th class="r">Share</th></tr></thead>
+        <thead><tr><th>Type</th><th class="r">Amount</th><th class="r">Share</th></tr></thead>
         <tbody>${headList(byHead).map(h=>`<tr><td>${esc(h.label)}</td><td class="r num">${money(h.amount)}</td>
           <td class="r num" style="color:var(--ink-3)">${total?Math.round(h.amount/total*100):0}%</td></tr>`).join('')
           ||'<tr><td colspan="3" class="empty">No expenses this month.</td></tr>'}
@@ -1661,11 +2060,12 @@ function vExpense(){
         </tbody></table></div></div>
     </div>
     <div class="panel" style="margin:0">
-      <div class="ph"><h2>Recent entries</h2></div>
-      <div class="pb tight"><div class="tw"><table>
-        <thead><tr><th>Date</th><th>Head</th><th>Note</th><th class="r">Amount</th></tr></thead>
-        <tbody>${rows.slice(0,25).map(e=>`<tr><td class="num">${dshort(e.date)}</td><td>${esc(e.head)}</td><td>${esc(e.note||'—')}</td><td class="r num">${money(e.amount)}</td></tr>`).join('')
-          ||'<tr><td colspan="4" class="empty">Nothing recorded yet.</td></tr>'}</tbody></table></div></div>
+      <div class="ph"><h2>This month's entries</h2><span class="spacer"></span>
+        <button class="btn ghost sm" data-act="openrep" data-r="expense" data-range="mtd">Expense report</button></div>
+      <div class="pb tight"><div class="tw"><table id="expRecent">
+        <thead><tr><th>Date</th><th>Type</th><th>Note</th><th class="r">Amount</th></tr></thead>
+        <tbody>${pg.rows.map(e=>`<tr><td class="num">${dshort(e.date)}</td><td>${esc(e.head)}</td><td>${esc(e.note||'—')}</td><td class="r num">${money(e.amount)}</td></tr>`).join('')
+          ||'<tr><td colspan="4" class="empty">Nothing recorded yet.</td></tr>'}</tbody></table></div>${pager(pg)}</div>
     </div>
   </div>`;
 }
@@ -1677,30 +2077,36 @@ function reportRange(){
 }
 function vReport(){
   const {from,to}=reportRange();
+  /* the whole period is read as soon as it is chosen (F-5) */
+  ensureLoaded(from,to); ensureOils(); ensureOilRange(from,to);
   const dates=Object.keys(S.days).filter(d=>d>=from&&d<=to).sort();
   /* Days never read cannot be distinguished from days with no trade, so say
      so rather than print a profit that is quietly missing a fortnight. */
   const gap=missingDays(from,to);
-  const agg={qty:0,sales:0,cost:0,other:0,otherCost:0,expenses:0,byProd:{},byHead:{},cash:0,card:0,upi:0,bank:0,credit:0,recovered:0,diff:0,varQty:0,varVal:0,days:0};
+  const agg={qty:0,sales:0,cost:0,other:0,otherCost:0,expenses:0,byProd:{},byHead:{},cash:0,card:0,upi:0,bank:0,credit:0,recovered:0,diff:0,varQty:0,varVal:0,days:0,shiftExp:0};
   dates.forEach(d=>{
     const t=dayTotals(d); if(t.qty||t.expenses||t.other)agg.days++;
     if(t.costMissing)agg.costMissing=true;
     agg.qty+=t.qty;agg.other+=t.other;agg.otherCost+=t.otherCost;agg.expenses+=t.expenses;
-    agg.cash+=t.cash;agg.card+=t.card;agg.upi+=t.upi;agg.bank+=t.bank;agg.credit+=t.credit;agg.recovered+=t.recovered;agg.diff+=t.diff;
+    agg.cash+=t.cash;agg.card+=t.card;agg.upi+=t.upi;agg.bank+=t.bank;agg.credit+=t.credit;agg.recovered+=t.recovered;agg.diff+=t.diff;agg.shiftExp+=t.shiftExp;
     Object.entries(t.byProd).forEach(([p,b])=>{const x=agg.byProd[p]||(agg.byProd[p]={qty:0,amount:0,cost:0});x.qty+=b.qty;x.amount+=b.amount;x.cost+=b.cost;agg.sales+=b.amount;agg.cost+=b.cost;});
     (S.days[d].expenses||[]).forEach(e=>addHead(agg.byHead,e.head,num(e.amount)));
     (S.days[d].dips||[]).forEach(dp=>{const v=num(dp.dip)-num(dp.book);agg.varQty+=v;agg.varVal+=v*(S.days[d].rates?.[dp.product]?.buy||0);});
   });
-  const grossFuel=agg.sales-agg.cost, grossOther=agg.other-agg.otherCost;
-  const gross=grossFuel+grossOther+agg.varVal, net=gross-agg.expenses;
+  /* O-5: oils sold at the counter are part of the sales and the profit */
+  const OT=oilTotals(from,to);
+  const grossFuel=agg.sales-agg.cost, grossOther=agg.other-agg.otherCost, grossOil=OT.sales-OT.cost;
+  const gross=grossFuel+grossOther+grossOil+agg.varVal, net=gross-agg.expenses;
   const chartDays=dates.slice(-31).map(d=>{const t=dayTotals(d);return {date:d,byProd:t.byProd,value:t.fuel,qty:t.qty,hasData:!!t.qty};});
   const pl=[
     ['Fuel sales',agg.sales,'h'],
     ...S.config.products.filter(p=>agg.byProd[p.id]?.qty).map(p=>['   '+esc(p.name)+(p.archived?' (retired)':'')+' · '+nf(agg.byProd[p.id].qty,0)+' L',agg.byProd[p.id].amount,'s']),
     ['Less: cost of fuel sold',-agg.cost,''],
     ['Gross margin on fuel',grossFuel,'t'],
-    ['Lube &amp; other sales',agg.other,''],
+    ['Lube &amp; other sales (shift)',agg.other,''],
     ['Less: cost of lubes',-agg.otherCost,''],
+    ['Lubricant oil sales (counter)',OT.sales,''],
+    ['Less: cost of oils sold',-OT.cost,''],
     ['Stock variation (dip vs book)',agg.varVal,''],
     ['Gross profit',gross,'t'],
     ...headList(agg.byHead).map(h=>['   '+esc(h.label),-h.amount,'s']),
@@ -1720,22 +2126,24 @@ function vReport(){
       <label class="f"><span>To</span><input type="date" id="rg_to" value="${to}"></label>
       <button class="btn" data-act="applyrange">Apply</button>
     </div><div class="setupnote">${dmy(from)} – ${dmy(to)} · ${agg.days} business day${agg.days===1?'':'s'} with entries</div>
-    ${gap.length?`<div class="setupnote" style="color:#c0392b"><b>${plural(gap.length,'day')} in this period has not been read from the database yet</b>
-      — the figures below would be understated. <button class="btn sm" data-act="loadperiod">Load the whole period</button></div>`:''}</div>
+    ${gap.length?`<div class="setupnote" style="color:#c0392b"><b>Reading ${plural(gap.length,'day')} from the database…</b>
+      the figures below fill in when it is done. <button class="btn sm" data-act="loadperiod">Load again</button></div>`:''}</div>
   </div>
+  ${vReportTable(from,to)}
 
   <div class="stats">
     ${stat('Volume sold',nf(agg.qty,0)+' L',agg.days?nf(agg.qty/agg.days,0)+' L / day':'—')}
-    ${stat('Sales value',money(agg.sales+agg.other),'fuel + lubes')}
+    ${stat('Sales value',money(agg.sales+agg.other+OT.sales),'fuel + lubes + oils')}
     ${stat('Gross profit',money(gross),'after cost of goods',gross>=0?'pos':'neg')}
     ${stat('Expenses',money(agg.expenses),Object.keys(agg.byHead).length+' heads')}
     ${stat('Net profit',money(net),agg.qty?money2(net/agg.qty).replace('₹','₹')+' / litre':'—',net>=0?'pos':'neg')}
-    ${stat('Cash short / excess',diffTxt(agg.diff),'across all shifts',diffCls(agg.diff))}
+    ${stat('Cash short / excess',diffTxt(agg.diff),'after drawer expenses',diffCls(agg.diff))}
   </div>
 
   <div class="grid g23" style="margin-top:16px">
     <div class="panel" style="margin:0">
       <div class="ph"><h2>Profit &amp; loss</h2><span class="spacer"></span><button class="btn ghost sm" data-act="export-pl">Export CSV</button></div>
+      ${OT.noBuy?`<div class="pb" style="padding-bottom:0"><div class="setupnote" style="margin:0">An oil sold in this period has no purchase rate yet, so its cost is counted as nothing. Add a purchase in Oil Sales → Settings to set it.</div></div>`:''}
       ${agg.costMissing?`<div class="pb" style="padding-bottom:0"><div class="setupnote" style="color:#c0392b;margin:0">
         A product sold in this period has no purchase rate on record, so the cost of fuel sold — and every profit line below it — is understated.
         Set it under <b>Revise rates</b> for the days concerned.</div></div>`:''}
@@ -1750,11 +2158,13 @@ function vReport(){
       <div class="pb tight"><div class="tw"><table>
         <tbody>
           <tr><td>Cash</td><td class="r num">${money(agg.cash)}</td></tr>
-          <tr><td>UPI</td><td class="r num">${money(agg.upi)}</td></tr>
-          <tr><td>Card</td><td class="r num">${money(agg.card)}</td></tr>
+          <tr><td>${LBL.card}</td><td class="r num">${money(agg.card)}</td></tr>
+          <tr><td>${LBL.upi}</td><td class="r num">${money(agg.upi)}</td></tr>
           <tr><td>Bank transfer</td><td class="r num">${money(agg.bank)}</td></tr>
           <tr><td>Credit issued</td><td class="r num">${money(agg.credit)}</td></tr>
           <tr class="totalrow"><td>Total billed</td><td class="r num">${money(agg.cash+agg.card+agg.upi+agg.bank+agg.credit)}</td></tr>
+          <tr><td>Expenses paid from shift cash</td><td class="r num">${money(agg.shiftExp)}</td></tr>
+          <tr><td>Oil sales (counter)</td><td class="r num">${money(OT.sales)}</td></tr>
           <tr><td>Credit recovered</td><td class="r num">${money(agg.recovered)}</td></tr>
           <tr><td>Outstanding now</td><td class="r num wrn">${money(outstanding())}</td></tr>
           <tr><td>Stock variation</td><td class="r num ${agg.varQty>=0?'pos':'neg'}">${agg.varQty>=0?'+':'−'}${nf(Math.abs(agg.varQty),0)} L</td></tr>
@@ -1783,6 +2193,161 @@ function vReport(){
         ||'<tr><td colspan="7" class="empty">No sales in this period.</td></tr>'}
       </tbody></table></div></div>
   </div>`;
+}
+
+
+/* ============================ reports (tracker) ============================
+   One engine for every report: each one is a list of columns and a function
+   that returns rows for the period. The table pages 20 rows at a time; the
+   totals row and the CSV export always cover the whole period (F-5: an
+   export used to carry only the days that happened to be in memory, which
+   for a fresh month was just today). */
+const REPORTS=[
+  ['daily','Daily sales'],['dailyprod','Daily sales by product'],['oilprod','Oil sales by product'],
+  ['credit','Credit sales'],['expense','Expenses'],['cost','Petroleum cost'],
+  ['monthly','Monthly sales'],['price','Price report'],['tanks','Tanks report']
+];
+/* oils sold in a period: per day and oil, with its share of each bill's discount */
+function oilLines(from,to){
+  const out=[];
+  Object.keys(S.oilDays||{}).filter(d=>d>=from&&d<=to).sort().forEach(d=>{
+    oilBillsOn(d).forEach(b=>{
+      const tot=num(b.total)||1;
+      b.items.forEach(i=>{ const amt=num(i.amount), disc=r2(num(b.discount)*amt/tot), o=oilOf(i.oil_id);
+        out.push({date:d,bill:b.bill,oil:i.oil_id,name:i.name,qty:num(i.qty),price:num(i.price),amount:amt,disc,
+          net:r2(amt-disc),cost:num(i.qty)*num(o?.buy),stock:o?num(o.stock):null}); });
+    });
+  });
+  return out;
+}
+function oilTotals(from,to){
+  const L=oilLines(from,to);
+  return {sales:L.reduce((a,l)=>a+l.net,0),cost:L.reduce((a,l)=>a+l.cost,0),qty:L.reduce((a,l)=>a+l.qty,0),
+    noBuy:L.some(l=>l.qty&&!l.cost)};
+}
+const daysIn=(from,to)=>Object.keys(S.days).filter(d=>d>=from&&d<=to).sort();
+const monthName=m=>new Date(m+'-01T12:00:00').toLocaleDateString('en-IN',{month:'short',year:'numeric'});
+function reportDef(key,from,to){
+  const N=(k,label,f)=>({k,label,num:true,fmt:f||'money'}), X=(k,label)=>({k,label});
+  const dayCols=d=>dayTotals(d);
+  switch(key){
+  case 'daily': return {title:'Daily sales report',cols:[X('date','Date'),N('qty','Litres','l'),N('fuel','Fuel sales'),N('oil','Oil sales'),N('other','Lube / other'),
+      N('total','Total sales'),N('cash','Cash'),N('card',LBL.card),N('upi',LBL.upi),N('bank','Bank'),N('credit','Credit'),N('exp','Expenses'),
+      N('diff','Short / excess','diff'),X('status','Status')],
+    rows:()=>daysIn(from,to).map(d=>{const T=dayCols(d), day=S.days[d], cfg=S.config.shifts||[], oil=oilDayTotal(d);
+      if(!Object.keys(day.shifts||{}).length&&!T.expenses&&!oil)return null;
+      return {date:d,qty:T.qty,fuel:T.fuel,oil,other:T.other,total:T.fuel+T.other+oil,cash:T.cash,card:T.card,upi:T.upi,bank:T.bank,
+        credit:T.credit,exp:T.expenses,diff:T.diff,status:cfg.length&&cfg.every(n=>day.shifts[n]?.closed)?'Closed':'Open'};}).filter(Boolean).reverse()};
+  case 'dailyprod': return {title:'Daily sales by product',cols:[X('date','Date'),X('prod','Product'),N('qty','Litres','l'),N('rate','Avg rate','r'),
+      N('amount','Sales'),N('cost','Cost'),N('margin','Margin')],
+    rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>{const T=dayCols(d);
+      S.config.products.forEach(p=>{const b=T.byProd[p.id]; if(!b||!b.qty)return;
+        out.push({date:d,prod:p.name,qty:b.qty,rate:b.amount/b.qty,amount:b.amount,cost:b.cost,margin:b.amount-b.cost});});}); return out;}};
+  case 'oilprod': return {title:'Oil sales by product',cols:[X('date','Date'),X('name','Oil'),N('qty','Qty','n'),N('price','Unit price','r'),
+      N('amount','Amount'),N('disc','Discount'),N('net','Net sales')],
+    rows:()=>{const by={}; oilLines(from,to).forEach(l=>{const k=l.date+'|'+l.oil+'|'+l.price;
+      const x=by[k]||(by[k]={date:l.date,name:l.name,qty:0,price:l.price,amount:0,disc:0,net:0});
+      x.qty+=l.qty;x.amount+=l.amount;x.disc+=l.disc;x.net+=l.net;});
+      return Object.values(by).sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:a.name.localeCompare(b.name));}};
+  case 'credit': return {title:'Credit sales report',cols:[X('date','Date'),X('bill','Bill no.'),X('indent','Indent no.'),X('cust','Customer'),
+      X('vehicle','Vehicle'),X('prod','Product'),N('qty','Litres','l'),N('rate','Rate','r'),N('amount','Amount'),X('status','Status'),X('note','Comments')],
+    rows:()=>((S.creditRange&&S.creditRange.key===from+'|'+to&&S.creditRange.list)||[]).map(t=>({id:t.id,date:t.date,bill:t.slip||'—',indent:t.indent||'—',
+      cust:cust(t.cust)?.name||'(removed)',vehicle:t.vehicle||'—',prod:t.oil?'Oil bill':(prod(t.product)?.short||'—'),qty:t.qty||null,
+      rate:t.rate!=null?t.rate:(t.qty?t.amount/t.qty:null),amount:t.amount,status:t.status||'',note:t.note||''})).reverse(),
+    loading:()=>!(S.creditRange&&S.creditRange.key===from+'|'+to&&S.creditRange.list)};
+  case 'expense': return {title:'Expense report',cols:[X('date','Date'),X('head','Type'),X('from','From'),X('mode','Paid by'),X('note','Note'),N('amount','Amount')],
+    rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>(S.days[d].expenses||[]).forEach(e=>out.push({date:d,head:e.head,
+      from:e.shift?e.shift+' shift':'Office',mode:e.mode||'Cash',note:e.note||'',amount:num(e.amount)}))); return out;}};
+  case 'cost': return {title:'Petroleum cost report',cols:[X('date','Date'),X('prod','Product'),N('sold','Sold L','l'),N('buy','Purchase rate','r'),
+      N('cost','Cost of fuel sold'),N('recv','Received L','l'),N('recvval','Purchase value')],
+    rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>{const T=dayCols(d), day=S.days[d];
+      S.config.products.forEach(p=>{const b=T.byProd[p.id]||{qty:0,cost:0};
+        const rc=(day.receipts||[]).filter(r=>r.product===p.id||tank(r.tank)?.product===p.id);
+        const rq=rc.reduce((a,r)=>a+num(r.qty),0), rv=rc.reduce((a,r)=>a+num(r.qty)*num(r.rate),0);
+        if(!b.qty&&!rq)return;
+        out.push({date:d,prod:p.name,sold:b.qty,buy:num(day.rates?.[p.id]?.buy),cost:b.cost,recv:rq,recvval:rv});});}); return out;}};
+  case 'monthly': return {title:'Monthly sales report',cols:[X('month','Month'),N('qty','Litres','l'),N('fuel','Fuel sales'),N('oil','Oil sales'),
+      N('other','Lube / other'),N('total','Total sales'),N('exp','Expenses'),N('net','Net profit')],
+    rows:()=>{const by={}; daysIn(from,to).forEach(d=>{const m=d.slice(0,7), T=dayCols(d), oil=oilDayTotal(d);
+        const x=by[m]||(by[m]={month:monthName(m),key:m,qty:0,fuel:0,oil:0,other:0,total:0,exp:0,net:0});
+        x.qty+=T.qty;x.fuel+=T.fuel;x.oil+=oil;x.other+=T.other;x.total+=T.fuel+T.other+oil;x.exp+=T.expenses;x.net+=T.net;});
+      const L=oilLines(from,to); L.forEach(l=>{const x=by[l.date.slice(0,7)]; if(x)x.net+=l.net-l.cost;});
+      return Object.values(by).sort((a,b)=>a.key<b.key?1:-1);}};
+  case 'price': return {title:'Price report',cols:[X('date','Date'),X('prod','Product'),N('sell','Selling ₹/L','r'),N('buy','Purchase ₹/L','r'),N('margin','Margin ₹/L','r')],
+    rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>{const r=S.days[d].rates||{};
+      S.config.products.filter(p=>!p.archived||r[p.id]).forEach(p=>{const x=r[p.id]; if(!x)return;
+        out.push({date:d,prod:p.name,sell:num(x.sell),buy:num(x.buy),margin:num(x.sell)-num(x.buy)});});}); return out;},
+    noTotal:true};
+  case 'tanks': return {title:'Tanks report',cols:[X('date','Date'),X('tank','Tank'),X('prod','Product'),N('recv','Received L','l'),N('added','Added L','l'),
+      N('sold','Sold L','l'),N('dipvar','Dip variation L','l'),X('now','Stock now')],
+    rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>{const day=S.days[d];
+      S.tanks.forEach(t=>{const sold=soldOn(d,t.id), recv=(day.receipts||[]).filter(r=>r.tank===t.id).reduce((a,r)=>a+num(r.qty),0),
+        added=(day.additions||[]).filter(a=>a.tank===t.id).reduce((a,b)=>a+num(b.qty),0),
+        dv=(day.dips||[]).filter(x=>x.tank===t.id).reduce((a,x)=>a+num(x.dip)-num(x.book),0);
+        if(!sold&&!recv&&!added&&!dv)return;
+        out.push({date:d,tank:t.name,prod:prod(t.product).short,recv,added,sold,dipvar:dv,now:nf(stockOf(t),0)+' / '+nf(t.capacity,0)+' L'});});}); return out;}};
+  }
+  return null;
+}
+/* litres a tank sold on a day, from the days in memory */
+function soldOn(d,tankId){
+  const day=S.days[d]; if(!day)return 0; let q=0;
+  (S.config?.shifts||[]).forEach(nm=>{ if(day.shifts[nm])shiftTotals(day,nm).lines.forEach(l=>{ if(l.noz.tank===tankId)q+=l.qty; }); });
+  return q;
+}
+function repCell(c,v,forCsv){
+  if(v==null||v==='')return forCsv?'':'—';
+  if(!c.num)return forCsv?String(v):(c.k==='date'?dmy(v):esc(v));
+  const n=num(v);
+  if(forCsv)return c.fmt==='l'||c.fmt==='r'?n.toFixed(2):c.fmt==='n'?String(n):n.toFixed(2);
+  if(c.fmt==='l')return nf(n,2); if(c.fmt==='r')return nf(n,2); if(c.fmt==='n')return nf(n,0);
+  if(c.fmt==='diff')return diffTxt(n);
+  return money(n);
+}
+function ensureCreditRange(from,to){
+  const key=from+'|'+to;
+  if(S.creditRange&&S.creditRange.key===key)return;
+  S.creditRange={key,list:null};
+  repo.loadCreditSales(from,to).then(l=>{ if(S.creditRange&&S.creditRange.key===key){S.creditRange.list=l;render();} })
+    .catch(e=>{ if(S.creditRange&&S.creditRange.key===key){S.creditRange.list=[];toast(e.message||'Could not load the credit sales.');} });
+}
+function vReportTable(from,to){
+  const key=S.rep||'daily', def=reportDef(key,from,to);
+  if(key==='credit')ensureCreditRange(from,to);
+  const loading=missingDays(from,to).length||(def.loading&&def.loading());
+  const rows=def.rows(), pg=pageOf('rep-'+key,rows);
+  const sums={}; if(!def.noTotal)def.cols.forEach(c=>{ if(c.num&&c.fmt!=='r')sums[c.k]=rows.reduce((a,r)=>a+num(r[c.k]),0); });
+  const canStatus=key==='credit'&&repo.canConfigure()&&TR();
+  return `<div class="panel" id="reportPanel">
+    <div class="ph"><h2>Reports</h2><span class="spacer"></span>
+      <select id="repPick" aria-label="Choose a report">${REPORTS.map(([k,t])=>`<option value="${k}"${k===key?' selected':''}>${t}</option>`).join('')}</select>
+      <button class="btn ghost sm" data-act="exportrep">Export CSV</button></div>
+    <div class="pb" style="padding-bottom:0"><div class="setupnote" style="margin:0">${esc(def.title)} · ${dmy(from)} – ${dmy(to)} · ${plural(rows.length,'row')}${loading?' · loading…':''}</div></div>
+    <div class="pb tight"><div class="tw"><table id="repTable" data-rep="${key}">
+      <thead><tr>${def.cols.map(c=>`<th class="${c.num?'r':''}">${esc(c.label)}</th>`).join('')}</tr></thead>
+      <tbody>${pg.rows.map(r=>`<tr>${def.cols.map(c=>{
+          if(c.k==='status'&&canStatus&&r.id)return `<td><select class="mini" data-slipstatus="${esc(r.id)}">${SLIP_STATUS.map(x=>`<option${x===r.status?' selected':''}>${x}</option>`).join('')}</select></td>`;
+          if(c.k==='status'&&r.status)return `<td><span class="pill ${/Closed|Paid/.test(r.status)?'ok':r.status==='Billed'?'':'wr'}">${esc(r.status)}</span></td>`;
+          return `<td class="${c.num?'r num':c.k==='date'?'num nowrap':''}${c.fmt==='diff'?' '+diffCls(num(r[c.k])):''}">${repCell(c,r[c.k])}</td>`;}).join('')}</tr>`).join('')
+        ||`<tr><td colspan="${def.cols.length}" class="empty">${loading?'Loading the period…':'Nothing in this period.'}</td></tr>`}
+      ${rows.length&&!def.noTotal?`<tr class="totalrow">${def.cols.map((c,i)=>i===0?'<td>Total</td>':`<td class="${c.num?'r num':''}">${c.k in sums?repCell(c,sums[c.k]):''}</td>`).join('')}</tr>`:''}
+      </tbody></table></div>${pager(pg)}</div>
+  </div>`;
+}
+async function exportReport(){
+  const {from,to}=reportRange(), key=S.rep||'daily';
+  /* the whole period, read first: never just the days already on screen */
+  if(missingDays(from,to).length){ try{ const d=await repo.loadRange(from,to); Object.entries(d).forEach(([k,v])=>{ if(!S.loadedDates.has(k))S.days[k]=v; }); markLoaded(from,to); }catch(e){ return toast(e.message||'Could not load the period.'); } }
+  if(['daily','oilprod','monthly'].includes(key)&&S.oils!=='missing'){ try{ const l=await repo.loadOilSalesRange(from,to);
+      const by=S.oilDays||(S.oilDays={}); const got=S.oilDayLoaded||(S.oilDayLoaded=new Set());
+      for(let d=from;d<=to;d=shiftDate(d,1)){by[d]=[];got.add(d);} l.forEach(x=>(by[x.day]=by[x.day]||[]).push(x)); }catch(_){} }
+  if(key==='credit'){ try{ S.creditRange={key:from+'|'+to,list:await repo.loadCreditSales(from,to)}; }catch(e){ return toast(e.message||'Could not load the credit sales.'); } }
+  const def=reportDef(key,from,to), rows=def.rows();
+  const out=[[def.title,S.config.station],['Period',from+' to '+to],[],def.cols.map(c=>c.label)];
+  rows.forEach(r=>out.push(def.cols.map(c=>repCell(c,r[c.k],true))));
+  if(!def.noTotal&&rows.length)out.push(def.cols.map((c,i)=>i===0?'Total':c.num&&c.fmt!=='r'?rows.reduce((a,r)=>a+num(r[c.k]),0).toFixed(2):''));
+  csv(key+'-report-'+from+'-to-'+to+'.csv',out);
+  render();
 }
 
 /* ---------------- setup ---------------- */
@@ -2000,22 +2565,35 @@ function wireLive(){
     /* Collected is money in the drawer or the bank; credit is not. The
        short/excess compares the two added together against what is due. */
     const collected=num($('#f_cash')?.value)+num($('#f_card')?.value)+num($('#f_upi')?.value)+num($('#f_bank')?.value);
-    const accounted=collected+credit;
+    const exp=shiftExpTotal(day,S.shift);
+    const accounted=collected+credit+exp;
     const diff=accounted-due;
+    /* the cash closure */
+    const cash=num($('#f_cash')?.value), avail=num($('#f_float')?.value)+cash;
+    if($('#ccCash'))$('#ccCash').textContent=money2(cash);
+    if($('#ccAvail'))$('#ccAvail').textContent=money2(avail);
+    const cnt=$('#f_counted'), box=$('#ccDiffBox');
+    if(cnt&&box){
+      const has=cnt.value.trim()!=='', dd=has?r2(num(cnt.value)-avail):null;
+      $('#ccDiff').textContent=dd===null?'—':signed2(dd);
+      $('#ccDiffNote').textContent=dd===null?'not counted yet':Math.abs(dd)<1?'in balance':dd<0?'shortage':'excess';
+      box.className='cbox'+(dd===null?'':Math.abs(dd)<1?' okb':' badb');
+    }
     $('#mDue').textContent=money(due); $('#mRecv').textContent=money(collected);
     $('#mCredit').textContent=money(credit);
+    if($('#mExp'))$('#mExp').textContent=money(exp);
     if($('#mAcct'))$('#mAcct').textContent=money(accounted);
     const el=$('#mDiff'); el.textContent=(diff>=0?'+':'−')+'₹'+nf(Math.abs(diff),2);
     el.style.color=Math.abs(diff)<1?'var(--display-ink)':(diff<0?'#FF7A7A':'#7BE0A8');
   };
   ['input','change'].forEach(ev=>{
     tbl.addEventListener(ev,recalc);
-    ['f_cash','f_card','f_upi','f_bank','f_other'].forEach(id=>$('#'+id)?.addEventListener(ev,recalc));
+    ['f_cash','f_card','f_upi','f_bank','f_other','f_float','f_counted'].forEach(id=>$('#'+id)?.addEventListener(ev,recalc));
   });
   if(SHIFT_DRAFT.size)recalc();      /* readings restored after a redraw: show their totals */
-  const q=$('#cr_qty'), a=$('#cr_amt'), p=$('#cr_prod');
-  const sync=()=>{if(!q||!p)return;const r=getDay(S.date).rates[p.value]?.sell||0; if(num(q.value))a.value=(num(q.value)*r).toFixed(2);};
-  q?.addEventListener('input',sync); p?.addEventListener('change',sync);
+  const form=$('#slipForm');
+  if(form){ ['input','change'].forEach(ev=>form.addEventListener(ev,slipLive)); slipLive({target:{id:'cr_cust'}}); }
+  recalc();
 }
 
 /* ============================ chart hover ============================ */
@@ -2051,9 +2629,23 @@ document.addEventListener('input',e=>{
     document.querySelectorAll('#oilTable tr[data-oilrow]').forEach(tr=>{ tr.hidden=!!q&&!tr.dataset.name.includes(q); });
   }
   if(id&&id.startsWith('oc_'))checkoutLive(e);
+  if(id==='custSearch'){
+    S.custQuery=e.target.value; (S.pg||(S.pg={})).customers=1; S.pg.credcust=1;
+    clearTimeout(S._srch); S._srch=setTimeout(()=>{ const pos=e.target.selectionStart; render();
+      const el=$('#custSearch'); if(el){ el.focus(); try{el.setSelectionRange(pos,pos);}catch(_){} } },180);
+  }
   if(e.target.classList?.contains('inval'))e.target.classList.remove('inval');
 });
 document.addEventListener('change',e=>{
+  if(e.target.id==='repPick'){ S.rep=e.target.value; (S.pg||(S.pg={}))['rep-'+S.rep]=1; render(); return; }
+  if(e.target.dataset&&e.target.dataset.slipstatus){
+    const id=e.target.dataset.slipstatus, v=e.target.value;
+    repo.setSlipStatus(id,v).then(()=>{ const t=(S.creditRange?.list||[]).find(x=>x.id===id); if(t)t.status=v;
+      Object.values(S.days).forEach(d=>Object.values(d.shifts||{}).forEach(sh=>(sh.credit||[]).forEach(c=>{ if(c.id===id)c.status=v; })));
+      toast('Marked '+v+'.'); render(); })
+      .catch(err=>{ toast(err.message||'Could not change the status.'); render(); });
+    return;
+  }
   if(e.target.id==='as_tank')stockPreview();
   if(e.target.id==='pu_oil'){ const r=e.target.selectedOptions[0]?.dataset.rate, el=$('#pu_rate'); if(el)el.value=r||''; }
   if(e.target.id&&e.target.id.startsWith('oc_'))checkoutLive(e);
@@ -2086,6 +2678,34 @@ document.addEventListener('click',async e=>{
       S.openUnlocked=!S.openUnlocked; render();
     },
     'closemodal':()=>{S.modal=null;render();},
+    /* ---- pagination, day links ---- */
+    'pg':()=>{ (S.pg||(S.pg={}))[b.dataset.k]=+b.dataset.p||1; render();
+      const el=document.querySelector(`[data-pager="${b.dataset.k}"]`); el?.closest('.panel')?.scrollIntoView({block:'nearest'}); },
+    'openday':()=>{ S.tab='shift'; S.modal=null; goDate(b.dataset.date); window.scrollTo({top:0}); },
+    'daynote':()=>openDayNote(b.dataset.date),
+    'savedaynote':()=>{
+      const d=b.dataset.date, note=$('#dn_text').value.trim();
+      S.modal=null;
+      return mutate(async()=>{ await repo.saveDayNote(d,note);
+        if(S.days[d])S.days[d].note=note; },'Comment saved for '+dmy(d)+'.');
+    },
+    /* ---- expenses on the shift (F-17) ---- */
+    'addshiftexp':()=>{
+      const amt=num($('#se_amt').value);
+      if(amt<=0)return bad('#se_amt','Enter an amount greater than zero.');
+      const head=$('#se_head').value; if(!head)return toast('Add an expense type first.');
+      return mutate(()=>repo.addExpense(S.date,{head,mode:'Cash',shift:S.shift,amount:amt,note:$('#se_note').value.trim()}),
+        money(amt)+' paid from the '+S.shift+' shift cash.');
+    },
+    'addexphead':()=>openExpHead(),
+    'saveexphead':()=>{
+      const h=$('#eh_name').value.trim();
+      if(!h)return bad('#eh_name','Enter the expense type.');
+      if((S.config.heads||[]).some(x=>headKey(x)===headKey(h)))return bad('#eh_name',h+' is already on the list.');
+      S.modal=null;
+      return mutate(async()=>{ await repo.addExpenseHead(h,S.config.heads||[]); await refreshConfig(); },
+        h+' added to the expense types.').then(ok=>{ if(ok&&$('#ex_head'))$('#ex_head').value=h; if(ok&&$('#se_head'))$('#se_head').value=h; });
+    },
     'signout':()=>{ window.dispatchEvent(new CustomEvent('bunksoft:signout')); },
     'switchbunk':()=>{ window.dispatchEvent(new CustomEvent('bunksoft:switchbunk')); },
 
@@ -2104,9 +2724,11 @@ document.addEventListener('click',async e=>{
     'addcredit':()=>addCredit(),
     'delcredit':()=>mutate(()=>repo.deleteTxn(b.dataset.id),'Slip removed.'),
     'newcust':()=>openCust(),
+    'editcust':()=>openCust(b.dataset.id),
+    'viewcust':()=>openCustView(b.dataset.id),
     'ledger':()=>openLedger(b.dataset.id),
     'pay':()=>openPay(b.dataset.id),
-    'savecust':()=>saveCustForm(),
+    'savecust':()=>saveCustForm(b.dataset.id||''),
     'savepay':()=>savePayForm(),
     'delpay':()=>mutate(()=>repo.deleteTxn(b.dataset.id),'Receipt removed.'),
     'payreceipt':()=>openPayReceipt(b.dataset.cust,b.dataset.id),
@@ -2143,9 +2765,9 @@ document.addEventListener('click',async e=>{
     'oilbillpdf':()=>pdfOilBill(b.dataset.id),
     'voidoil':()=>{
       const x=billOf(b.dataset.id); if(!x)return;
-      if(!confirm('Cancel bill #'+x.bill+' for '+money2(x.grand)+'?\n\nThe stock goes back'+(x.mode==='Credit'?' and the amount comes off the customer\'s ledger':'')+
+      if(!confirm('Cancel bill #'+x.bill+' for '+money2(x.grand)+'?\n\nThe stock goes back'+(x.pay?.Credit?' and the credit part comes off the customer\'s ledger':'')+
         '. The bill stays on record, marked cancelled.'))return;
-      return mutate(async()=>{ await repo.voidOilSale(x.id); await reloadOils(); },'Bill #'+x.bill+' cancelled.');
+      return mutate(async()=>{ await repo.voidOilSale(x.id); await reloadOils(); dropOilDay(x.day||S.date); },'Bill #'+x.bill+' cancelled.');
     },
     'addoil':()=>openAddOil(),
     'oilsetview':()=>{S.oilSetView=b.dataset.v;render();},
@@ -2170,8 +2792,10 @@ document.addEventListener('click',async e=>{
       /* A negative expense is a credit entered in the wrong place; it used to
          be accepted and quietly raised the day's profit. */
       if(amt<=0)return toast('Enter an amount greater than zero.');
-      return mutate(()=>repo.addExpense(S.date,{head:$('#ex_head').value,mode:$('#ex_mode').value,
-        amount:amt,note:$('#ex_note').value.trim()}),'Expense added.');
+      const mode=$('#ex_mode').value, from=$('#ex_shift')?$('#ex_shift').value:'';
+      return mutate(()=>repo.addExpense(S.date,{head:$('#ex_head').value,mode,shift:isCash(mode)?from:'',
+        amount:amt,note:$('#ex_note').value.trim()}),
+        'Expense added'+(isCash(mode)&&from?' — paid from the '+from+' shift cash.':'.'));
     },
     'delexpense':()=>mutate(()=>repo.deleteExpense(b.dataset.id),'Expense removed.'),
     'savecash':()=>mutate(()=>repo.saveDayCash(S.date,num($('#cb_open').value),
@@ -2211,12 +2835,22 @@ document.addEventListener('click',async e=>{
 
     /* ---- reports ---- */
     'range':()=>setRange(b.dataset.r),
-    'loadperiod':()=>{const {from,to}=reportRange();return loadRange(from,to);},
+    'loadperiod':()=>{const {from,to}=reportRange(); S.loading={}; return loadRange(from,to);},
+    'exportrep':()=>exportReport(),
+    /* a report opened from the dashboard, Credit or Expenses */
+    'openrep':()=>{
+      const r=b.dataset.range, t=S.date;
+      if(r==='today')S.range={from:t,to:t}; else if(r==='mtd')S.range={from:monthStart(t),to:t};
+      S.rep=b.dataset.r; S.tab='report'; S.modal=null; (S.pg||(S.pg={}))['rep-'+S.rep]=1;
+      render(); window.scrollTo({top:0}); setTimeout(()=>$('#reportPanel')?.scrollIntoView({block:'start'}),60);
+    },
     'applyrange':()=>{const f=$('#rg_from').value,t=$('#rg_to').value;
       if(f&&t){S.range={from:f,to:t};loadRange(f,t);render();}},
     'copy-shift':()=>copyText(shiftText(S.report.date,S.report.shift)),
     'pdf-shift':()=>pdfShift(S.report.date,S.report.shift),
-    'pdf-day':()=>pdfDay(S.report?S.report.date:S.date),
+    /* the shift report's day when that report is open; otherwise the day on
+       screen. S.report can also hold a payment receipt, which has no date. */
+    'pdf-day':()=>pdfDay((S.modal&&S.report&&S.report.date)||S.date),
     'export-pl':()=>exportPL(),
     'export-day':()=>exportDayBook(),
     'export-credit':()=>exportCredit(),
@@ -2454,8 +3088,9 @@ function saveShift(close){
   if(wasClosed&&!repo.canConfigure())
     return toast('This shift is closed and handed over. Only the owner or a manager can change it.');
   /* H-3: a negative collection is never a real figure. */
-  for(const [id,label] of [['#f_cash','Cash'],['#f_card','Card'],['#f_upi','UPI'],['#f_bank','Bank transfer'],
-                           ['#f_other','Lube / other sale'],['#f_othercost','Its cost']]){
+  for(const [id,label] of [['#f_cash','Cash'],['#f_card',LBL.card],['#f_upi',LBL.upi],['#f_bank','Bank transfer'],
+                           ['#f_other','Lube / other sale'],['#f_othercost','Its cost'],
+                           ['#f_float','Starting balance'],['#f_counted','Actual cash on hand']]){
     if(num($(id)?.value)<0)return bad(id,label+' cannot be negative.');
   }
   const rows=readMeterRows();
@@ -2511,6 +3146,8 @@ function saveShift(close){
   else if(!sh.closedAtISO) sh.closedAtISO=new Date().toISOString();
   sh.cash=num($('#f_cash').value); sh.card=num($('#f_card').value);
   sh.upi=num($('#f_upi').value);   sh.bank=num($('#f_bank').value);
+  if($('#f_float')){ sh.openingFloat=num($('#f_float').value);
+    sh.cashCounted=$('#f_counted').value.trim()===''?null:num($('#f_counted').value); }
   sh.other={amount:num($('#f_other').value),cost:num($('#f_othercost').value),note:sh.other?.note||''};
   sh.readings=sh.readings||{};
   rows.forEach(r=>{ sh.readings[r.id]={open:r.open,close:r.close,test:r.test,rollover:r.roll}; });
@@ -2547,28 +3184,37 @@ function saveShift(close){
 function addCredit(){
   const day=getDay(S.date), nm=S.shift;
   const cid=$('#cr_cust').value, pid=$('#cr_prod').value, qty=num($('#cr_qty').value);
-  const rate=num(day.rates[pid]?.sell);
+  const boardRate=num(day.rates[pid]?.sell);
+  const rateTyped=$('#cr_rate')?$('#cr_rate').value.trim():'';
+  const rate=rateTyped===''?boardRate:num(rateTyped);
   let amt=num($('#cr_amt').value); if(!amt&&qty)amt=r2(qty*rate);
   if(qty<0)return bad('#cr_qty','Litres cannot be negative.');
+  if(rateTyped!==''&&num(rateTyped)<0)return bad('#cr_rate','The rate cannot be negative.');
   if(num($('#cr_amt').value)<0)return bad('#cr_amt','The amount cannot be negative.');
-  if(amt<=0)return toast('Enter litres or an amount.');
+  if(amt<=0)return bad('#cr_amt','Enter litres or an amount.');
   const c=cust(cid); if(!c)return toast('Pick a customer.');
-  /* M-3: litres and amount typed separately must agree with the rate board,
-     or the slip bills one figure and the stock moves by another. */
+  /* M-3: litres, rate and amount typed separately must agree, or the slip
+     bills one figure and the stock moves by another. */
   if(qty>0&&num($('#cr_amt').value)>0&&rate>0&&Math.abs(amt-qty*rate)>1&&
-     !confirm(nf(qty,2)+' L of '+prod(pid).short+' at '+money(rate)+' is '+money(qty*rate)+
-              ', but the slip says '+money(amt)+'.\n\nSave the slip at '+money(amt)+' anyway?'))return;
-  /* A credit limit that is never enforced is a limit in name only. The owner
-     can still allow it — the point is that it is a decision, not an accident. */
-  const limit=num(c.limit);
-  /* M-2: going over a limit is the owner's decision, not the forecourt's. */
-  if(limit&&num(c.balance)+amt>limit&&!repo.canConfigure())
-    return toast(c.name+' would be '+money(num(c.balance)+amt-limit)+' over the credit limit of '+money(limit)+
-                 '. Only the owner or a manager can allow that.');
-  if(limit&&num(c.balance)+amt>limit&&
-     !confirm(c.name+' has a credit limit of '+money(limit)+' and owes '+money(c.balance)+'.\n\n'+
-              'This slip takes the outstanding to '+money(num(c.balance)+amt)+
-              ', which is '+money(num(c.balance)+amt-limit)+' over the limit.\n\nIssue it anyway?')) return;
+     !confirm(nf(qty,2)+' L of '+prod(pid).short+' at '+money2(rate)+' is '+money(qty*rate)+
+              ', but the amount says '+money(amt)+'.\n\nSave it at '+money(amt)+' anyway?'))return;
+  /* A credit limit that is never enforced is a limit in name only (O-3).
+     Going over it is an admin's decision, not the forecourt's. */
+  const st=limitState(c,amt);
+  if(st&&st.over&&!repo.canConfigure())
+    return toast(c.name+' would be '+money(st.after-st.limit)+' over the credit limit of '+money(st.limit)+
+                 '. Only an admin can allow that.');
+  if(st&&st.over&&
+     !confirm(c.name+' has a credit limit of '+money(st.limit)+' and owes '+money(c.balance)+'.\n\n'+
+              'This sale takes the outstanding to '+money(st.after)+
+              ', which is '+money(st.after-st.limit)+' over the limit.\n\nIssue it anyway?')) return;
+  let vehicle=$('#cr_veh')?.value||'';
+  if(vehicle==='__other')vehicle=($('#cr_vehother')?.value||'').trim();
+  const slip={cust:cid,product:pid,qty,amount:amt,vehicle,
+    slip:$('#cr_slip').value.trim(),note:($('#cr_note')?.value||'').trim(),
+    indent:($('#cr_indent')?.value||'').trim(),status:$('#cr_status')?.value||'Pending',
+    /* a rate is kept only when it is not simply the day's board rate */
+    rate:qty>0?rate:null};
   const sh=day.shifts[nm];
   return mutate(async()=>{
     let shiftId=sh&&sh.id;
@@ -2576,9 +3222,10 @@ function addCredit(){
       await repo.ensureDay(S.date,currentRates());
       shiftId=await repo.saveShift(S.date,nm,sh||blankShift(),activeNozzles(),day.rates||currentRates());
     }
-    await repo.addCreditSlip(S.date,shiftId,{cust:cid,product:pid,qty,amount:amt,
-      vehicle:c.vehicle||'',slip:$('#cr_slip').value.trim()});
-  },'Credit slip added to '+c.name+'.');
+    await repo.addCreditSlip(S.date,shiftId,slip);
+  },'Credit sale added to '+c.name+'.').then(ok=>{
+    if(ok&&st&&st.near&&!st.over)toast(c.name+' is now at '+Math.round(st.pct)+'% of the credit limit.');
+  });
 }
 
 function addReceipt(){
@@ -2722,24 +3369,55 @@ function saveProdForm(){
   },name+' added. Add a tank for it to start selling.');
 }
 
-function openCust(){
-  S.modal=wrapModal('New credit account',
-    `<div class="fr">
-      <label class="f"><span>Name</span><input type="text" id="cu_name" placeholder="Firm or person"></label>
-      <label class="f"><span>Phone</span><input type="tel" id="cu_phone" placeholder="98xxx xxxxx"></label>
-      <label class="f"><span>Vehicle no.</span><input type="text" id="cu_veh" placeholder="TN 37 …"></label>
-      <label class="f"><span>Credit limit ₹</span><input type="number" id="cu_limit" placeholder="0"></label>
-      <label class="f"><span>Opening balance ₹</span><input type="number" id="cu_open" placeholder="0"></label>
-    </div>`,
-    `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="savecust">Add account</button>`);
+function openDayNote(d){
+  const day=S.days[d]||getDay(d);
+  S.modal=wrapModal('Comment · '+dmy(d),
+    `<label class="f"><span>Comment for the day</span><textarea id="dn_text" rows="3" maxlength="300" placeholder="power cut, tanker late, short explained…">${esc(day.note||'')}</textarea></label>`,
+    `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="savedaynote" data-date="${esc(d)}">Save comment</button>`);
   render();
 }
-function saveCustForm(){
-  const name=$('#cu_name').value.trim(); if(!name)return toast('Enter a name.');
-  const c={name,phone:$('#cu_phone').value.trim(),vehicle:$('#cu_veh').value.trim(),
-    limit:num($('#cu_limit').value),opening:num($('#cu_open').value)};
+function openExpHead(){
+  S.modal=wrapModal('Add expense type',
+    `<label class="f"><span>Expense type <b class="req">*</b></span><input type="text" id="eh_name" maxlength="40" placeholder="e.g. Generator diesel"></label>
+     <div class="setupnote" style="margin:12px 0 0">Now on the list: ${(S.config.heads||[]).map(esc).join(', ')||'none yet'}.</div>`,
+    `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="saveexphead">Add type</button>`);
+  render();
+}
+function openCust(id){
+  const c=id?cust(id):null;
+  if(!repo.canConfigure())return toast('Only an admin can '+(c?'change':'add')+' a customer.');
+  const tr=TR(), req='<b class="req" title="Required">*</b>';
+  S.modal=wrapModal(c?'Edit '+esc(c.name):'New credit customer',
+    `<div class="fr two">
+      <label class="f"><span>Name ${req}</span><input type="text" id="cu_name" maxlength="80" value="${esc(c?.name||'')}" placeholder="Firm or person"></label>
+      <label class="f"><span>Phone</span><input type="tel" id="cu_phone" maxlength="20" value="${esc(c?.phone||'')}" placeholder="98xxx xxxxx"></label>
+      ${tr?`<label class="f"><span>Email</span><input type="email" id="cu_email" maxlength="120" value="${esc(c?.email||'')}" placeholder="accounts@firm.com"></label>
+      <label class="f"><span>Address</span><input type="text" id="cu_addr" maxlength="200" value="${esc(c?.address||'')}" placeholder="street, town"></label>`:''}
+      <label class="f span2"><span>Vehicle numbers</span><input type="text" id="cu_veh" value="${esc(c?.vehicle||'')}" placeholder="TN 49 AB 1234, TN 49 CD 5678"></label>
+      <label class="f"><span>Credit limit ₹</span><input type="number" min="0" id="cu_limit" value="${c?num(c.limit)||'':''}" placeholder="0 = no limit"></label>
+      <label class="f"><span>Opening balance ₹</span><input type="number" id="cu_open" value="${c?num(c.opening)||'':''}" placeholder="0"></label>
+    </div>
+    <div class="setupnote" style="margin:12px 0 0">Separate several vehicles with commas; they come up as a list when a credit sale is entered.
+      The opening balance is what the customer owed before BunkSoft; the outstanding is worked out from it.</div>
+    ${tr?'':'<div class="setupnote">Email and address need the latest update (<code>supabase/fixes_tracker.sql</code>).</div>'}`,
+    `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="savecust" data-id="${esc(c?.id||'')}">${c?'Save changes':'Add customer'}</button>`);
+  render();
+}
+function saveCustForm(id){
+  const name=$('#cu_name').value.trim(); if(!name)return bad('#cu_name','Enter a name.');
+  const email=($('#cu_email')?.value||'').trim();
+  if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return bad('#cu_email','That email does not look right.');
+  const limit=num($('#cu_limit').value);
+  if(limit<0)return bad('#cu_limit','The limit cannot be negative.');
+  const vehicle=$('#cu_veh').value.split(/[,;\n]/).map(v=>v.trim().toUpperCase()).filter(Boolean)
+    .filter((v,i,a)=>a.indexOf(v)===i).join(', ');
+  const c={name,phone:$('#cu_phone').value.trim(),vehicle,email,address:($('#cu_addr')?.value||'').trim(),
+    limit,opening:num($('#cu_open').value)};
+  const old=id?cust(id):null;
+  if(old&&num(old.opening)!==c.opening&&!confirm('Changing the opening balance from '+money(old.opening)+' to '+money(c.opening)+
+     ' changes what '+old.name+' owes by '+money(c.opening-num(old.opening))+'.\n\nSave it?'))return;
   S.modal=null;
-  return mutate(()=>repo.addCustomer(c),name+' added.');
+  return mutate(()=>id?repo.updateCustomer(id,c):repo.addCustomer(c),name+(id?' updated.':' added.'));
 }
 function openPay(id){
   const c=cust(id); if(!c)return;
@@ -2748,8 +3426,10 @@ function openPay(id){
      <div class="fr">
       <label class="f"><span>Amount ₹</span><input type="number" step="0.01" id="pm_amt" data-cust="${esc(id)}" placeholder="0"></label>
       <label class="f"><span>Mode</span><select id="pm_mode">${PAYMODES.map(m=>`<option>${esc(m)}</option>`).join('')}</select></label>
+      <label class="f"><span>Received by</span><input type="text" id="pm_by" maxlength="60" value="${esc(getDay(S.date).shifts[S.shift]?.operator||'')}" placeholder="cashier's name"></label>
       <label class="f"><span>Note</span><input type="text" id="pm_note" placeholder="ref no."></label>
-     </div>`,
+     </div>
+     <div class="setupnote">Recorded on ${dmy(S.date)}: it appears in that day's closure and cash book.</div>`,
     `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="savepay">Record receipt</button>`);
   render();
 }
@@ -2762,7 +3442,7 @@ function savePayForm(){
   if(amt>num(c.balance)+0.5&&
      !confirm(c.name+' owes '+money(c.balance)+'.\n\nReceiving '+money(amt)+' leaves '+
               money(amt-num(c.balance))+' as an advance.\n\nRecord it anyway?')) return;
-  const row={cust:c.id,amount:amt,mode:$('#pm_mode').value,note:$('#pm_note').value.trim()};
+  const row={cust:c.id,amount:amt,mode:$('#pm_mode').value,note:$('#pm_note').value.trim(),by:($('#pm_by')?.value||'').trim()};
   S.modal=null;
   const before=num(c.balance);
   return mutate(()=>repo.addPayment(S.date,row),money(amt)+' received from '+c.name+'.')
@@ -3051,15 +3731,24 @@ function vShiftReport(){
 
     <div class="rsec">Collections</div>
     <div class="rline"><span>Cash</span><span>${money(sh.cash)}</span></div>
-    <div class="rline"><span>UPI</span><span>${money(sh.upi)}</span></div>
-    <div class="rline"><span>Card</span><span>${money(sh.card)}</span></div>
+    <div class="rline"><span>${LBL.card}</span><span>${money(sh.card)}</span></div>
+    <div class="rline"><span>${LBL.upi}</span><span>${money(sh.upi)}</span></div>
     <div class="rline"><span>Bank transfer</span><span>${money(sh.bank)}</span></div>
     <div class="rline big"><span>Collected in money</span><span>${money(t.collected)}</span></div>
     <div class="rline"><span>Credit — ${plural((sh.credit||[]).length,'slip')}</span><span>${money(t.credit)}</span></div>
-    ${(sh.credit||[]).map(c=>`<div class="rslip"><span>${esc(cust(c.cust)?.name||'—')}${c.vehicle?' · '+esc(c.vehicle):''}${c.slip?' · slip '+esc(c.slip):''}</span><span>${money(c.amount)}</span></div>`).join('')}
+    ${(sh.credit||[]).map(c=>`<div class="rslip"><span>${esc(cust(c.cust)?.name||'—')}${c.vehicle?' · '+esc(c.vehicle):''}${c.slip?' · bill '+esc(c.slip):''}${c.indent?' · indent '+esc(c.indent):''}</span><span>${money(c.amount)}</span></div>`).join('')}
+    <div class="rline"><span>Expenses paid from the drawer</span><span>${money(t.expenses)}</span></div>
+    ${shiftExpList(day,nm).map(e=>`<div class="rslip"><span>${esc(e.head)}${e.note?' · '+esc(e.note):''}</span><span>${money(e.amount)}</span></div>`).join('')}
     <div class="rline big"><span>Total accounted</span><span>${money(t.accounted)}</span></div>
     <div class="rline big" style="background:${Math.abs(t.diff)<1?'var(--good-soft)':'var(--bad-soft)'};color:${Math.abs(t.diff)<1?'var(--good)':'var(--bad)'}">
       <span>Short / excess</span><span>${diffTxt(t.diff)}</span></div>
+
+    ${t.float||t.counted!==null?`<div class="rsec">Cash closure</div>
+    <div class="rline"><span>Starting balance</span><span>${money2(t.float)}</span></div>
+    <div class="rline"><span>Cash collected</span><span>${money2(num(sh.cash))}</span></div>
+    <div class="rline big"><span>Total available cash</span><span>${money2(t.avail)}</span></div>
+    <div class="rline"><span>Actual cash on hand</span><span>${t.counted===null?'not counted':money2(t.counted)}</span></div>
+    ${t.drawerDiff===null?'':`<div class="rline big" style="background:${Math.abs(t.drawerDiff)<1?'var(--good-soft)':'var(--bad-soft)'};color:${Math.abs(t.drawerDiff)<1?'var(--good)':'var(--bad)'}"><span>Excess / shortage</span><span>${signed2(t.drawerDiff)}</span></div>`}`:''}
 
     <div class="rsec">Tank stock after this shift</div>
     ${S.tanks.map(tk=>`<div class="rline"><span>${esc(tk.name)} · ${esc(prod(tk.product).short)}</span><span>${nf(tk.stock,0)} L</span></div>`).join('')
@@ -3087,14 +3776,16 @@ function shiftText(date,nm){
   L.push('');
   L.push('*Collections*');
   L.push('Cash  '+money(sh.cash));
-  L.push('UPI   '+money(sh.upi));
-  L.push('Card  '+money(sh.card));
+  L.push(LBL.card+'  '+money(sh.card));
+  L.push(LBL.upi+'  '+money(sh.upi));
   if(num(sh.bank))L.push('Bank  '+money(sh.bank));
   L.push('Collected  '+money(t.collected));
   L.push('Credit '+money(t.credit)+' ('+plural((sh.credit||[]).length,'slip')+')');
   (sh.credit||[]).forEach(c=>L.push('  - '+(cust(c.cust)?.name||'—')+(c.slip?' slip '+c.slip:'')+'  '+money(c.amount)));
+  if(t.expenses)L.push('Expenses from drawer  '+money(t.expenses));
   L.push('Accounted  '+money(t.accounted));
   L.push('Short/excess  '+diffTxt(t.diff));
+  if(t.counted!==null)L.push('Cash on hand '+money(t.counted)+' vs '+money(t.avail)+'  '+signed2(t.drawerDiff));
   L.push('');
   L.push('*Tank stock*');
   S.tanks.forEach(tk=>L.push(tk.name+' ('+prod(tk.product).short+')  '+nf(tk.stock,0)+' L'));
@@ -3206,7 +3897,7 @@ async function pdfShift(date,nm){
   let y=pdfHead(d,'SHIFT CLOSING REPORT',dmy(date)+'  ·  '+nm+' shift');
   y=pdfCards(d,y,[
     {k:'Sale value',v:R(t.due),s:nf(t.qty,0)+' litres',tint:[228,238,253],ink:BLUE},
-    {k:'Collected',v:R(t.collected),s:'cash, card, UPI, bank',tint:[223,243,242],ink:[0,120,115]},
+    {k:'Collected',v:R(t.collected),s:'cash, Paytm, CCMS, bank',tint:[223,243,242],ink:[0,120,115]},
     {k:'Credit given',v:R(t.credit),s:plural((sh.credit||[]).length,'slip'),tint:[253,240,220],ink:[190,110,10]},
     {k:'Short / excess',v:Math.abs(t.diff)<1?'In balance':R(t.diff),s:'against sale value',
       tint:Math.abs(t.diff)<1?[226,245,236]:[252,228,233],ink:Math.abs(t.diff)<1?[14,122,78]:[200,30,66]}
@@ -3228,13 +3919,22 @@ async function pdfShift(date,nm){
   }
   y=pdfSec(d,y,'Collections');
   const cr=(sh.credit||[]).map(c=>['   '+(cust(c.cust)?.name||'-')+(c.slip?' · slip '+c.slip:''),R(c.amount)]);
-  y=pdfRows(d,y,[['Cash',R(sh.cash)],['UPI',R(sh.upi)],['Card',R(sh.card)],['Bank transfer',R(sh.bank)],
+  const ex=shiftExpList(day,nm).map(e=>['   '+e.head+(e.note?' · '+e.note:''),R(e.amount)]);
+  y=pdfRows(d,y,[['Cash',R(sh.cash)],[LBL.card,R(sh.card)],[LBL.upi,R(sh.upi)],['Bank transfer',R(sh.bank)],
     ['Credit ('+plural((sh.credit||[]).length,'slip')+')',R(t.credit)],...cr,
+    ['Expenses paid from the drawer',R(t.expenses)],...ex,
     ...(t.other?[[sh.other?.note||'Lubes / other sales',R(t.other)]]:[]),
     ['Total due',R(t.due),true],['Collected in money',R(t.collected),true],
-    ['Total accounted (collected + credit)',R(t.accounted),true],
+    ['Total accounted (collected + credit + expenses)',R(t.accounted),true],
     ['Short / excess',Math.abs(t.diff)<1?'In balance':R(t.diff),true,
       Math.abs(t.diff)<1?[14,122,78]:[200,30,66]]]);
+  if(t.float||t.counted!==null){
+    y=pdfSec(d,y,'Cash closure');
+    y=pdfRows(d,y,[['Starting balance',R2(t.float)],['Cash collected',R2(num(sh.cash))],['Total available cash',R2(t.avail),true],
+      ['Actual cash on hand',t.counted===null?'not counted':R2(t.counted)],
+      ...(t.drawerDiff===null?[]:[['Excess / shortage',Math.abs(t.drawerDiff)<1?'In balance':(t.drawerDiff<0?'- ':'+ ')+R2(Math.abs(t.drawerDiff)),true,
+        Math.abs(t.drawerDiff)<1?[14,122,78]:[200,30,66]]])]);
+  }
   y=pdfSec(d,y,'Tank stock after this shift');
   y=pdfTable(d,y,['Tank','Product','Book stock (L)','Capacity (L)'],
     S.tanks.map(tk=>[tk.name,prod(tk.product).short,nf(tk.stock,0),nf(tk.capacity,0)]),{2:{halign:'right'},3:{halign:'right'}});
@@ -3245,10 +3945,14 @@ async function pdfShift(date,nm){
 async function pdfDay(date){
   let lib; try{ lib=await pdfReady(); }catch(e){ return toast('Could not load the PDF library. Check the connection and try again.'); }
   const day=getDay(date), T=dayTotals(date);
+  /* the day's oil bills, read fresh for the sheet (F-16) */
+  let bills=[]; try{ bills=(await repo.loadOilSales(date)).filter(b=>!b.voided); }catch(_){}
+  if(!Array.isArray(S.oils)){ try{ const o=await repo.loadOils(); if(o)S.oils=o; }catch(_){} }
+  const oilSum=bills.reduce((a,b)=>a+num(b.grand),0);
   const d=new lib.jsPDF({unit:'pt',format:'a4'});
   let y=pdfHead(d,'DAILY SALES REPORT',dmy(date));
   y=pdfCards(d,y,[
-    {k:'Total sales',v:R(T.fuel+T.other),s:nf(T.qty,0)+' litres',tint:[228,238,253],ink:BLUE},
+    {k:'Total sales',v:R(T.fuel+T.other+oilSum),s:nf(T.qty,0)+' litres'+(oilSum?' + oils':''),tint:[228,238,253],ink:BLUE},
     {k:'Stock value',v:R(stockValue()),s:plural(S.tanks.length,'tank'),tint:[223,243,242],ink:[0,120,115]},
     {k:'Expenses',v:R(T.expenses),s:plural((day.expenses||[]).length,'entry').replace('entrys','entries'),tint:[253,240,220],ink:[190,110,10]},
     {k:'Pending credits',v:R(outstanding()),s:plural(S.customers.length,'account'),tint:[252,228,233],ink:[200,30,66]}
@@ -3278,20 +3982,21 @@ async function pdfDay(date){
 
   const C=cashBook(date);
   y=pdfSec(d,y,'Collections by shift');
-  y=pdfTable(d,y,['Shift','Operator','Cash','UPI','Card','Bank transfer','Credit','Short / excess'],
+  y=pdfTable(d,y,['Shift','Operator','Cash',LBL.card,LBL.upi,'Bank','Credit','Expenses','Short / excess'],
     (S.config.shifts||[]).filter(nm=>day.shifts[nm]).map(nm=>{const t=shiftTotals(day,nm);
-      return [nm,t.sh.operator||'-',R(t.sh.cash),R(t.sh.upi),R(t.sh.card),R(t.sh.bank),R(t.credit),Math.abs(t.diff)<1?'In balance':R(t.diff)];})
-      .concat(T.stray?[['(shift cleared)','-','-','-','-','-',R(T.stray),'-']]:[])
+      return [nm,t.sh.operator||'-',R(t.sh.cash),R(t.sh.card),R(t.sh.upi),R(t.sh.bank),R(t.credit),R(t.expenses),Math.abs(t.diff)<1?'In balance':R(t.diff)];})
+      .concat(T.stray?[['(shift cleared)','-','-','-','-','-',R(T.stray),'-','-']]:[])
       .concat([[{content:'TOTAL',colSpan:2,styles:{fontStyle:'bold'}},
-        ...[T.cash,T.upi,T.card,T.bank,T.credit].map(v=>({content:R(v),styles:{fontStyle:'bold'}})),
+        ...[T.cash,T.card,T.upi,T.bank,T.credit,T.shiftExp].map(v=>({content:R(v),styles:{fontStyle:'bold'}})),
         {content:Math.abs(T.diff)<1?'In balance':R(T.diff),styles:{fontStyle:'bold'}}]]),
-    {2:{halign:'right'},3:{halign:'right'},4:{halign:'right'},5:{halign:'right'},6:{halign:'right'},7:{halign:'right'}});
+    {2:{halign:'right'},3:{halign:'right'},4:{halign:'right'},5:{halign:'right'},6:{halign:'right'},7:{halign:'right'},8:{halign:'right'}});
 
   y=pdfSec(d,y,'Payment tally — 24 hours');
   y=pdfRows(d,y,[
-    ['Cash',R(T.cash)],['UPI',R(T.upi)],['Card',R(T.card)],['Bank transfer',R(T.bank)],
+    ['Cash',R(T.cash)],[LBL.card,R(T.card)],[LBL.upi,R(T.upi)],['Bank transfer',R(T.bank)],
     ['Credit given (unpaid)',R(T.credit)],
-    ['Total received against sales',R(T.received+T.credit),true],
+    ['Expenses paid from shift cash',R(T.shiftExp)],
+    ['Total accounted against sales',R(T.received+T.credit+T.shiftExp),true],
     ['Sale value for the day',R(T.fuel+T.other)],
     ['Short / excess',Math.abs(T.diff)<1?'In balance':R(T.diff),true,
       Math.abs(T.diff)<1?[14,122,78]:[200,30,66]]
@@ -3302,7 +4007,8 @@ async function pdfDay(date){
     ['Opening cash in hand',R(C.opening)],
     ['Add: cash sales',R(T.cash)],
     ['Add: credit recovered in cash',R(C.recovCash)],
-    ['Less: expenses paid in cash','('+R(C.expCash)+')'],
+    ['Less: expenses paid in cash (office)','('+R(C.expCash)+')'],
+    ...(C.expDrawer?[['Expenses paid from shift cash (already out of cash sales)',R(C.expDrawer)]]:[]),
     ['Less: cash deposited to bank','('+R(C.deposits)+')'],
     ['Closing cash in hand (expected)',R(C.closing),true],
     ['Cash counted',C.counted===null?'not counted':R(C.counted)],
@@ -3312,7 +4018,7 @@ async function pdfDay(date){
 
   y=pdfSec(d,y,'Bank and digital');
   y=pdfRows(d,y,[
-    ['UPI',R(T.upi)],['Card',R(T.card)],['Bank transfer',R(T.bank)],
+    [LBL.card,R(T.card)],[LBL.upi,R(T.upi)],['Bank transfer',R(T.bank)],
     ['Credit recovered by bank / UPI / cheque',R(C.recovBank)],
     ['Cash deposited to bank',R(C.deposits)],
     ['Less: expenses paid by bank / UPI / card','('+R(C.expBank)+')'],
@@ -3327,18 +4033,18 @@ async function pdfDay(date){
   }
 
   const slips=[]; (S.config.shifts||[]).forEach(nm=>(day.shifts[nm]?.credit||[]).forEach(c=>
-    slips.push([nm,cust(c.cust)?.name||'-',c.vehicle||'-',c.slip||'-',c.qty?nf(c.qty,2):'-',R(c.amount)])));
+    slips.push([nm,cust(c.cust)?.name||'-',c.vehicle||'-',c.slip||'-',c.indent||'-',c.qty?nf(c.qty,2):'-',R(c.amount),c.status||'-'])));
   /* Slips whose shift was cleared still owe money; they belong on the sheet. */
   (day.unassignedCredit||[]).forEach(c=>
-    slips.push(['(shift cleared)',cust(c.cust)?.name||'-',c.vehicle||'-',c.slip||'-',c.qty?nf(c.qty,2):'-',R(c.amount)]));
+    slips.push(['(shift cleared)',cust(c.cust)?.name||'-',c.vehicle||'-',c.slip||'-',c.indent||'-',c.qty?nf(c.qty,2):'-',R(c.amount),c.status||'-']));
   if(slips.length){
-    y=pdfSec(d,y,'Credit slips issued');
-    y=pdfTable(d,y,['Shift','Customer','Vehicle','Slip no.','Litres','Amount'],slips,{4:{halign:'right'},5:{halign:'right'}});
+    y=pdfSec(d,y,'Credit sales');
+    y=pdfTable(d,y,['Shift','Customer','Vehicle','Bill no.','Indent no.','Litres','Amount','Status'],slips,{5:{halign:'right'},6:{halign:'right'}});
   }
   if((day.payments||[]).length){
     y=pdfSec(d,y,'Credit received');
-    y=pdfTable(d,y,['Customer','Mode','Note','Amount'],
-      day.payments.map(p=>[cust(p.cust)?.name||'-',p.mode||'-',p.note||'-',R(p.amount)]),{3:{halign:'right'}});
+    y=pdfTable(d,y,['Customer','Mode','Received by','Note','Amount'],
+      day.payments.map(p=>[cust(p.cust)?.name||'-',p.mode||'-',p.by||'-',p.note||'-',R(p.amount)]),{4:{halign:'right'}});
   }
   if(S.customers.length){
     y=pdfSec(d,y,'Credit outstanding');
@@ -3368,20 +4074,43 @@ async function pdfDay(date){
       {1:{halign:'right'},2:{halign:'right'},3:{halign:'right'},4:{halign:'right'}});
   }
   y=pdfSec(d,y,'Expenses');
-  y=pdfTable(d,y,['Head','Paid by','Note','Amount'],
-    (day.expenses||[]).length?day.expenses.map(e=>[e.head,e.mode||'Cash',e.note||'-',R(e.amount)])
-      .concat([[{content:'TOTAL',colSpan:3,styles:{fontStyle:'bold'}},{content:R(T.expenses),styles:{fontStyle:'bold'}}]])
-      :[['No expenses recorded','','','-']],{3:{halign:'right'}});
+  y=pdfTable(d,y,['Type','Paid by','From','Note','Amount'],
+    (day.expenses||[]).length?day.expenses.map(e=>[e.head,e.mode||'Cash',e.shift?e.shift+' shift':'Office',e.note||'-',R(e.amount)])
+      .concat([[{content:'TOTAL',colSpan:4,styles:{fontStyle:'bold'}},{content:R(T.expenses),styles:{fontStyle:'bold'}}]])
+      :[['No expenses recorded','','','','-']],{4:{halign:'right'}});
+
+  /* F-16: oils, as the tracker asked — by product (name, total, discount),
+     and the invoice lines (product, unit price, quantity, total, stock). */
+  y=pdfSec(d,y,'Oils products sales');
+  const byOil={}, lines={};
+  bills.forEach(b=>{ const tot=num(b.total)||1;
+    b.items.forEach(i=>{ const amt=num(i.amount), disc=num(b.discount)*amt/tot;
+      const x=byOil[i.oil_id]||(byOil[i.oil_id]={name:i.name,amount:0,disc:0}); x.amount+=amt; x.disc+=disc;
+      const k=i.oil_id+'|'+num(i.price), o=oilOf(i.oil_id);
+      const l=lines[k]||(lines[k]={name:i.name,price:num(i.price),qty:0,amount:0,stock:o?num(o.stock):null}); l.qty+=num(i.qty); l.amount+=amt; }); });
+  const oilRows=Object.values(byOil).sort((a,b)=>b.amount-a.amount);
+  y=pdfTable(d,y,['Name','Total Amount','Total Discount'],
+    oilRows.length?oilRows.map(o=>[o.name,R2(o.amount),R2(o.disc)])
+      .concat([[{content:'TOTAL',styles:{fontStyle:'bold'}},{content:R2(oilRows.reduce((a,o)=>a+o.amount,0)),styles:{fontStyle:'bold'}},
+        {content:R2(oilRows.reduce((a,o)=>a+o.disc,0)),styles:{fontStyle:'bold'}}]])
+      :[['No oil sold on this day','-','-']],{1:{halign:'right'},2:{halign:'right'}});
+  y=pdfSec(d,y,'Invoice product details');
+  const invRows=Object.values(lines).sort((a,b)=>a.name.localeCompare(b.name));
+  y=pdfTable(d,y,['Product','Unit Price','Quantity','Total Amount','Available Stock'],
+    invRows.length?invRows.map(l=>[l.name,R2(l.price),nf(l.qty,0),R2(l.amount),l.stock==null?'-':nf(l.stock,0)])
+      :[['No oil invoices on this day','-','-','-','-']],{1:{halign:'right'},2:{halign:'right'},3:{halign:'right'},4:{halign:'right'}});
 
   y=pdfSec(d,y,'Profit and loss for the day');
   const cogs=Object.values(T.byProd).reduce((a,b)=>a+b.cost,0);
+  const oilCost=bills.reduce((a,b)=>a+b.items.reduce((c,i)=>c+num(i.qty)*num(oilOf(i.oil_id)?.buy),0),0);
   y=pdfRows(d,y,[
     ['Fuel sales',R(T.fuel)],['Less: cost of fuel sold','('+R(cogs)+')'],
     ['Gross margin on fuel',R(T.fuel-cogs),true],
-    ['Lubes and other sales',R(T.other)],['Less: cost of those','('+R(T.otherCost)+')'],
-    ['Gross profit',R(T.margin),true],
+    ['Lubes and other sales (shift)',R(T.other)],['Less: cost of those','('+R(T.otherCost)+')'],
+    ['Lubricant oil sales (counter)',R(oilSum)],['Less: cost of oils sold','('+R(oilCost)+')'],
+    ['Gross profit',R(T.margin+oilSum-oilCost),true],
     ['Less: expenses','('+R(T.expenses)+')'],
-    ['Net profit for the day',R(T.net),true,T.net>=0?[14,122,78]:[200,30,66]]
+    ['Net profit for the day',R(T.net+oilSum-oilCost),true,(T.net+oilSum-oilCost)>=0?[14,122,78]:[200,30,66]]
   ]);
   pdfFinish(d,true,y);
   await savePdf(d,'daily-sales-report-'+date+'.pdf');
@@ -3402,8 +4131,21 @@ function csv(filename,rows){
   const text=rows.map(r=>r.map(cell).join(',')).join('\r\n');
   download(new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}),filename);
 }
-function exportPL(){
-  const {from,to}=reportRange(); const rows=[['Profit & loss',S.config.station],['Period',from+' to '+to]];
+async function loadForExport(from,to){
+  if(missingDays(from,to).length){
+    const d=await repo.loadRange(from,to);
+    Object.entries(d).forEach(([k,v])=>{ if(!S.loadedDates.has(k))S.days[k]=v; }); markLoaded(from,to);
+  }
+  if(S.oils!=='missing'){ try{ const l=await repo.loadOilSalesRange(from,to);
+    const by=S.oilDays||(S.oilDays={}), got=S.oilDayLoaded||(S.oilDayLoaded=new Set());
+    for(let d=from;d<=to;d=shiftDate(d,1)){by[d]=[];got.add(d);} l.forEach(x=>(by[x.day]=by[x.day]||[]).push(x)); }catch(_){} }
+}
+/* F-5: the export used to write only the days already in memory — for a new
+   month, just today. The whole period is now read first. */
+async function exportPL(){
+  const {from,to}=reportRange();
+  try{ await loadForExport(from,to); }catch(e){ return toast(e.message||'Could not load the period.'); }
+  const rows=[['Profit & loss',S.config.station],['Period',from+' to '+to]];
   /* Say it in the file as well as on screen: a reader of the CSV has no other
      way to know the period was only partly read. */
   const gap=missingDays(from,to);
@@ -3416,13 +4158,18 @@ function exportPL(){
     other+=t.other;otherCost+=t.otherCost;exp+=t.expenses;
     (S.days[d].expenses||[]).forEach(e=>addHead(heads,e.head,num(e.amount)));});
   let gm=0; Object.entries(agg).forEach(([p,b])=>{rows.push([prod(p).name,b.qty.toFixed(2),b.amount.toFixed(2),b.cost.toFixed(2),(b.amount-b.cost).toFixed(2)]);gm+=b.amount-b.cost;});
-  rows.push([],['Lube & other sales','',other.toFixed(2),otherCost.toFixed(2),(other-otherCost).toFixed(2)]);
+  const OT=oilTotals(from,to);
+  rows.push([],['Lube & other sales (shift)','',other.toFixed(2),otherCost.toFixed(2),(other-otherCost).toFixed(2)]);
+  rows.push(['Lubricant oil sales (counter)',OT.qty.toFixed(0),OT.sales.toFixed(2),OT.cost.toFixed(2),(OT.sales-OT.cost).toFixed(2)]);
   rows.push([],['Expenses','']); headList(heads).forEach(h=>rows.push([h.label,h.amount.toFixed(2)]));
-  rows.push(['Total expenses',exp.toFixed(2)],[],['Gross profit',(gm+other-otherCost).toFixed(2)],['Net profit',(gm+other-otherCost-exp).toFixed(2)]);
+  const gp=gm+other-otherCost+OT.sales-OT.cost;
+  rows.push(['Total expenses',exp.toFixed(2)],[],['Gross profit',gp.toFixed(2)],['Net profit',(gp-exp).toFixed(2)]);
   csv('profit-loss-'+from+'-to-'+to+'.csv',rows);
+  render();
 }
-function exportDayBook(){
+async function exportDayBook(){
   const {from,to}=reportRange();
+  try{ await loadForExport(from,to); }catch(e){ return toast(e.message||'Could not load the period.'); }
   const rows=[['Date','Shift','Nozzle','Product','Opening','Closing','Test','Rollover','Litres','Rate','Amount']];
   Object.keys(S.days).filter(d=>d>=from&&d<=to).sort().forEach(d=>{
     const day=S.days[d];
@@ -3432,11 +4179,12 @@ function exportDayBook(){
           l.open,l.close,l.test,l.rollover,l.qty.toFixed(2),l.rate.toFixed(2),l.amount.toFixed(2)]);});});
   });
   csv('day-book-'+from+'-to-'+to+'.csv',rows);
+  render();
 }
 async function exportCredit(){
   let led; try{ led=await repo.loadAllLedgers(S.customers); }catch(e){ return toast(e.message||'Could not load the ledgers.'); }
-  const rows=[['Customer','Vehicle','Phone','Limit','Outstanding']];
-  S.customers.forEach(c=>rows.push([c.name,c.vehicle||'',c.phone||'',num(c.limit).toFixed(2),num(c.balance).toFixed(2)]));
+  const rows=[['Customer','Vehicles','Phone','Email','Address','Limit','Opening','Outstanding']];
+  S.customers.forEach(c=>rows.push([c.name,c.vehicle||'',c.phone||'',c.email||'',c.address||'',num(c.limit).toFixed(2),num(c.opening).toFixed(2),num(c.balance).toFixed(2)]));
   rows.push([],['Ledger']); rows.push(['Customer','Date','Type','Detail','Amount','Balance']);
   S.customers.forEach(c=>(led[c.id]||[]).forEach(t=>rows.push([c.name,t.date,t.type,t.label||'',num(t.amount).toFixed(2),num(t.bal).toFixed(2)])));
   csv('credit-ledger-'+today()+'.csv',rows);
