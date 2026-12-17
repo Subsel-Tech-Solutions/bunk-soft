@@ -994,3 +994,48 @@ Also
 - Adding oil stock on a database with the first December version of
   add_oil_stock() now says to run the latest fixes_dec.sql again, instead of
   saying the December update was never run.
+
+### 18 December (v2.0.0) — the Manager runs the bunk, Close day, oil purchase cart
+
+**Run `supabase/fixes_v2.sql` after deploying** (after `fixes_tracker.sql`).
+Until it is run the app behaves as 1.9.1.
+
+1. **The Manager edits Settings like an Admin**: bunk details, shifts,
+   expense types, products, rates (Revise rates), tanks, nozzles, opening
+   stock, oils and oil stock. Team and activity log stay with the Admin.
+2. **Close day.** A bar on Sales Entry shows whether the day is open or
+   closed. The Manager presses **Close day** at the end of the day; the popup
+   sums the day first and asks for every shift to be closed. After that,
+   nothing dated that day — shifts, credit, payments, expenses, stock, dips,
+   oil bills, oil purchases, rates — can be added, changed or removed from a
+   Manager login. The screen says "Contact admin to make changes", and the
+   database refuses it too. The Admin can still change the day and can
+   **Reopen** it. The Manager still works on today and yesterday only.
+3. **Oil purchase cart.** Oil Sales → **Purchase**: each oil with its last
+   purchase rate and stock; type pieces and rate, **Add to cart**. **Proceed
+   to purchase** opens a popup with supplier, supplier bill no., the items
+   with GST, taxable value, GST, bill total, **payment mode** (Cash, Credit,
+   UPI, Bank transfer, Cheque), amount paid and the balance owed. Saving adds
+   the stock, updates the purchase rate, puts the lines on the day's purchase
+   invoice and lists the bill (PB-n) with its totals. Where the amounts show:
+   - Cash paid: *Less: oil purchases paid in cash* in the cash book.
+   - UPI / bank / cheque paid: taken off *Into the bank today*.
+   - Credit: owed to the supplier, shown as Balance.
+   - New **Oil purchases** report; an *Oil purchases* section on the day PDF.
+   A bill can be cancelled while its pieces are still in stock.
+4. **Fuel donut**: hovering a slice or its legend row shows the fuel, litres
+   and share.
+5. **Credit sales report**: filter by customer (also in the CSV).
+6. **Credit sale**: the Status field is removed (form, lists, report, PDF).
+
+Found and fixed in the end-to-end test pass
+- Oil counter sales paid in cash were not in the cash book, and UPI / card
+  oil sales were not in *Into the bank today*. Both are now counted.
+- The sales chart tooltip used different colours from the bars.
+- A loss showed as ₹-880; it now reads −₹880.
+- The daily table and daily report now call a day Closed when it is closed
+  (Close day), not merely when its shifts are.
+
+Tests: `test/v2-e2e.mjs` (46 checks, every figure of a day worked through)
+and `supabase/test_fixes_v2.sql` (46 checks). The older suites check the
+Manager as before v2 and run against a database without it.

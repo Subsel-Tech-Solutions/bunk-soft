@@ -185,12 +185,13 @@ await p.selectOption('#cr_veh','TN49 CD 5678');
 await p.fill('#cr_qty','10'); await p.fill('#cr_rate','95'); await p.dispatchEvent('#cr_rate','input'); await wait(100);
 ok('a custom rate works out the amount: 10 × 95 = 950', await p.inputValue('#cr_amt')==='950.00');
 ok('the limit line shows what they will owe', /1,950/.test(await p.textContent('#cr_warn')));
-await p.fill('#cr_slip','B-101'); await p.fill('#cr_indent','IND-7'); await p.selectOption('#cr_status','Billed'); await p.fill('#cr_note','driver Kumar');
+ok('there is no Status field on a credit sale (follow-up 6)', !(await p.$('#cr_status')));
+await p.fill('#cr_slip','B-101'); await p.fill('#cr_indent','IND-7'); await p.fill('#cr_note','driver Kumar');
 await p.click('[data-act="addcredit"]'); await wait(1200);
 const s1 = await p.evaluate(()=>window.__T.credit_txns.find(t=>t.slip_no==='B-101'));
-ok('saved with vehicle, bill, indent, rate, status and comment',
-  s1 && s1.vehicle==='TN49 CD 5678' && s1.indent_no==='IND-7' && +s1.rate===95 && s1.status==='Billed' && s1.note==='driver Kumar' && +s1.amount===950, JSON.stringify(s1));
-ok('the shift lists it with indent, status and comment', /IND-7[\s\S]*Billed[\s\S]*driver Kumar/.test(await p.textContent('#creditTable')));
+ok('saved with vehicle, bill, indent, rate and comment',
+  s1 && s1.vehicle==='TN49 CD 5678' && s1.indent_no==='IND-7' && +s1.rate===95 && s1.note==='driver Kumar' && +s1.amount===950, JSON.stringify(s1));
+ok('the shift lists it with indent and comment, no status', /IND-7[\s\S]*driver Kumar/.test(await p.textContent('#creditTable')) && !/Status/.test(await p.textContent('#creditTable thead')));
 
 console.log('\n3. Expenses in Sales Entry (F-17, O-1) and the short / excess (F-8)');
 await p.fill('#se_amt','2000'); await p.fill('#se_note','tea and snacks');
@@ -234,7 +235,9 @@ await p.click('[data-act="closemodal"]').catch(()=>{}); await wait(200);
 await p.evaluate(()=>{ const sh=window.BunkSoft.S.config.shifts; document.querySelector(`[data-act="setshift"][data-shift="${sh[1]}"]`).click(); }); await wait(500);
 await p.click('[data-act="saveshift"][data-close="1"]'); await wait(1500);
 await p.click('[data-act="closemodal"]').catch(()=>{}); await wait(300);
-ok('both shifts closed: the day is Closed with its time', /Closed/.test(await p.textContent('#dailyTable tr.cur')) && !/—\s*Power/.test(await p.textContent('#dailyTable tr.cur')));
+ok('both shifts closed, the day is still Open until Close day', /Open/.test(await p.textContent('#dailyTable tr.cur')));
+await p.click('[data-act="closeday"]'); await wait(300); await p.click('[data-act="confirmcloseday"]'); await wait(1200);
+ok('Close day: the day is Closed with its time', /Closed/.test(await p.textContent('#dailyTable tr.cur')) && !/—\s*Power/.test(await p.textContent('#dailyTable tr.cur')));
 
 console.log('\n7. Expense types (F-3)');
 await p.click('[data-tab="expense"]'); await wait(500);
@@ -297,7 +300,7 @@ await p.evaluate(()=>{ const b=window.__T.bunks[0].id, d=window.BunkSoft.S.date;
 await setDate(today);
 await p.click('[data-tab="report"]'); await wait(1500);
 const reps = await p.$$eval('#repPick option',o=>o.map(x=>x.value));
-ok('nine reports to pick from', reps.length===9, reps.join(','));
+ok('ten reports to pick from', reps.length===10, reps.join(','));
 for (const r of reps){
   await p.selectOption('#repPick',r); await wait(500);
   ok('report '+r+' draws', await vis('#repTable') && !/undefined|NaN/.test(await p.textContent('#repTable')), (await p.textContent('#repTable')).slice(0,200));
@@ -314,9 +317,12 @@ const csvText = fs.readFileSync(await dl.path(),'utf8');
 ok('Export CSV carries all 26 rows and the total', csvText.split(/\r\n/).filter(l=>/^\d{4}-\d\d-\d\d,/.test(l)).length===26 && /Total/.test(csvText), csvText.split(/\r\n/).length);
 await p.selectOption('#repPick','credit'); await wait(800);
 ok('credit sales report lists the slip with bill and indent', /B-101[\s\S]*IND-7/.test(await p.textContent('#repTable')));
-await p.selectOption(`[data-slipstatus="${s1.id}"]`,'Paid'); await wait(900);
+/* follow-up 5: the credit report filters by customer */
+await p.selectOption('#repCust', s1.customer_id); await wait(400);
+ok('filtered to one customer, only their sales', (await p.$$eval('#repTable tbody tr:not(.totalrow)', r => r.length)) >= 1 && !/Fleet/.test(await p.textContent('#repTable')) && /Annai/.test(await p.textContent('#repTable')));
+await p.selectOption('#repCust', ''); await wait(300);
 await shot('04-report-credit');
-ok('the admin marks it Paid from the report', await p.evaluate(id=>window.__T.credit_txns.find(t=>t.id===id).status, s1.id)==='Paid');
+ok('no status column in the credit report', !/Status/.test(await p.textContent('#repTable thead')));
 ok('P&L counts the oils', /Lubricant oil sales \(counter\)[\s\S]*1,080/.test(await view()));
 /* F-5: a month's export reads the whole month first */
 await p.evaluate(()=>{ window.BunkSoft.S.loadedDates=new Set([window.BunkSoft.S.date]); });
@@ -351,7 +357,7 @@ await p.fill('#eh_name','Water can'); await p.click('[data-act="saveexphead"]');
 ok('the manager can add an expense type too', (await p.$$eval('#ex_head option',o=>o.map(x=>x.textContent))).includes('Water can'));
 await p.click('[data-tab="report"]'); await wait(900);
 await p.selectOption('#repPick','credit'); await wait(800);
-ok('the manager sees the credit report but cannot change a status', /B-101/.test(await p.textContent('#repTable')) && !(await p.$('[data-slipstatus]')));
+ok('the manager sees the credit report', /B-101/.test(await p.textContent('#repTable')));
 ok('no page errors', !errs.length, errs.slice(0,3).join(' | '));
 console.log(`\n  ${pass} passed, ${fail} failed`);
 await b.close(); server.close();

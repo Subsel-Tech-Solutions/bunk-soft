@@ -8,7 +8,8 @@ import { repo } from './db.js';
 /* ============================ helpers ============================ */
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const nf=(n,d=0)=>{n=Number(n)||0;return n.toLocaleString('en-IN',{minimumFractionDigits:d,maximumFractionDigits:d});};
-const money=n=>'₹'+nf(Math.round(Number(n)||0));
+/* a loss reads −₹880, not ₹-880 */
+const money=n=>{const v=Math.round(Number(n)||0); return (v<0?'−₹':'₹')+nf(Math.abs(v));};
 const money2=n=>'₹'+nf(Number(n)||0,2);
 const signed2=n=>(Number(n)>=0?'+':'−')+'₹'+nf(Math.abs(Number(n)||0),2);
 const L=n=>nf(Number(n)||0,2)+' L';
@@ -100,7 +101,7 @@ function getDay(date){
   if(!d){d=blankDay(date);S.days[date]=d;}
   if(!d.rates)d.rates={};
   (S.config?.products||[]).forEach(p=>{if(!d.rates[p.id])d.rates[p.id]={sell:p.sell,buy:p.buy};});
-  ['receipts','dips','expenses','payments','deposits'].forEach(k=>{if(!Array.isArray(d[k]))d[k]=[];});
+  ['receipts','dips','expenses','payments','deposits','purBills'].forEach(k=>{if(!Array.isArray(d[k]))d[k]=[];});
   if(d.openingCash==null)d.openingCash=0;
   if(!d.shifts)d.shifts={};
   return d;
@@ -292,8 +293,15 @@ function closingCashOf(date){
   const rc=(day.payments||[]).filter(p=>isCash(p.mode)).reduce((a,b)=>a+num(b.amount),0);
   const ec=(day.expenses||[]).filter(e=>isCash(e.mode)&&!e.shift).reduce((a,b)=>a+num(b.amount),0);
   const dp=(day.deposits||[]).reduce((a,b)=>a+num(b.amount),0);
-  return r2(num(day.openingCash)+T.cash+rc-ec-dp);
+  const oc=oilCashIn(day), pc=purCashOut(day);
+  return r2(num(day.openingCash)+T.cash+rc+oc-ec-pc-dp);
 }
+/* v2.0.0: oil counter bills paid in cash come into the drawer; oil purchases
+   paid in cash go out of it. Cancelled bills count for nothing. */
+const oilCashIn=day=>(day.oilBills||[]).filter(b=>!b.voided).reduce((a,b)=>a+num(b.pay?.Cash),0);
+const oilBankIn=day=>(day.oilBills||[]).filter(b=>!b.voided).reduce((a,b)=>a+num(b.pay?.UPI)+num(b.pay?.Card)+num(b.pay?.Others),0);
+const purCashOut=day=>(day.purBills||[]).filter(b=>!b.voided&&b.mode==='Cash').reduce((a,b)=>a+num(b.paid),0);
+const purBankOut=day=>(day.purBills||[]).filter(b=>!b.voided&&b.mode!=='Cash'&&b.mode!=='Credit').reduce((a,b)=>a+num(b.paid),0);
 function cashBook(date){
   const day=getDay(date), T=dayTotals(date);
   const pay=day.payments||[], exp=day.expenses||[], dep=day.deposits||[];
@@ -306,10 +314,11 @@ function cashBook(date){
   const expBank=exp.filter(e=>!isCash(e.mode)).reduce((a,b)=>a+num(b.amount),0);
   const deposits=dep.reduce((a,b)=>a+num(b.amount),0);
   const opening=num(day.openingCash);
-  const closing=r2(opening+T.cash+recovCash-expCash-deposits);
+  const oilCash=oilCashIn(day), oilBank=oilBankIn(day), purCash=purCashOut(day), purBank=purBankOut(day);
+  const closing=r2(opening+T.cash+recovCash+oilCash-expCash-purCash-deposits);
   const counted=(day.cashCounted===''||day.cashCounted==null)?null:num(day.cashCounted);
-  const toBank=r2(T.card+T.upi+T.bank+recovBank+deposits-expBank);
-  return {T,day,opening,recovCash,recovBank,expCash,expBank,expDrawer,deposits,closing,counted,
+  const toBank=r2(T.card+T.upi+T.bank+recovBank+oilBank+deposits-expBank-purBank);
+  return {T,day,opening,recovCash,recovBank,expCash,expBank,expDrawer,deposits,closing,counted,oilCash,oilBank,purCash,purBank,
     diff:counted===null?null:r2(counted-closing),toBank};
 }
 function outstanding(){return S.customers.reduce((a,c)=>a+num(c.balance),0);}
@@ -540,21 +549,34 @@ const svgIcon=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 /* Actions only an owner or manager may take (C-2). The database refuses them
    to an operator anyway (supabase/fixes_nov.sql); this list makes the screen
    agree, so an operator never presses a button that cannot work. */
-const MANAGER_ONLY=new Set(['loadaudit','openstock','delpay','delreceipt','deldip','delexpense','deldeposit',
-  'newcust','savecust','editcust','rates','saverates','unlockopen',
-  'deladd','addoil','addpurchase','delpurchase','saveoil','saveoils','stdoils','oilstock','saveoilstock','deloil','voidoil',
-  /* Settings: a manager can look, only an admin changes (v1.8.1) */
-  'savecfg','addprod','delprod','saveprods','saveprod','addtank','deltank','savetanks','addnoz','delnoz','savenoz',
+const MANAGER_ONLY=new Set(['loadaudit','delpay','delreceipt','deldip','delexpense','deldeposit',
+  'newcust','savecust','editcust','unlockopen','deladd','voidoil','reopenday',
   'addmember','delmember','seeddemo']);
+/* Settings (v2.0.0): the Admin always; the Manager too once fixes_v2.sql is
+   on the database (repo.canSetup). Before it, these stay with the Admin. */
+const SETUP_ACTS=new Set(['openstock','rates','saverates',
+  'addoil','addpurchase','delpurchase','saveoil','saveoils','stdoils','oilstock','saveoilstock','deloil',
+  'savecfg','addprod','delprod','saveprods','saveprod','addtank','deltank','savetanks','addnoz','delnoz','savenoz']);
 /* Actions that write records dated S.date. None of them may be dated in the
    future (M-1): rates are the exception, set a day ahead. */
 const DATED=new Set(['saveshift','clearshift','addcredit','delcredit','savepay','addreceipt',
-  'adddip','addexpense','savecash','carrycash','adddeposit','addstock','oilcheckout','oilsubmit']);
+  'adddip','addexpense','savecash','carrycash','adddeposit','addstock','oilcheckout','oilsubmit',
+  'addshiftexp','purcheckout','pursubmit','voidpur','closeday','addpurchase','oilstock','saveoilstock']);
+/* What a closed day hides from the Manager (v2.0.0): every button that
+   writes something dated that day. */
+const LOCK_ACTS=new Set([...DATED,'delexpense','deldip','delreceipt','deldeposit','delpay','pay','daynote',
+  'oiladd','oilclear','oilinc','oildec','oilrm','purcart','purclear','purinc','purdec','purrm','delpurchase','rates','saverates','unlockopen']);
 /* An operator works on today, and yesterday for a night shift past midnight. */
 const inOpWindow=d=>repo.canConfigure()||(d>=shiftDate(today(),-1)&&d<=today());
+/* Close day (v2.0.0): a closed day is locked for the Manager; an Admin may
+   still change it, and reopen it. */
+const dayIsClosed=d=>repo.v2Ready()&&!!getDay(d).closed;
+const dayLocked=d=>dayIsClosed(d)&&!repo.canConfigure();
+const LOCK_MSG=d=>'The day '+dmy(d)+' is closed. Contact admin to make changes.';
 function readOnlyReason(){
   if(S.date>today())return dmy(S.date)+' is in the future. Entries can only be made for today or earlier.';
-  if(!inOpWindow(S.date))return 'Operators can make entries for today and yesterday only. Ask the owner or a manager to change '+dmy(S.date)+'.';
+  if(!inOpWindow(S.date))return 'Managers can make entries for today and yesterday only. Contact admin to change '+dmy(S.date)+'.';
+  if(dayLocked(S.date))return LOCK_MSG(S.date);
   return '';
 }
 
@@ -633,14 +655,23 @@ function render(){
    do. Removed after rendering, from one list, rather than tested in thirty
    places in the views. */
 function pruneForRole(){
-  if(repo.canConfigure())return;
+  const lock=dayLocked(S.date)&&['shift','oil','stock','expense','credit'].includes(S.tab);
+  if(repo.canConfigure()&&!lock)return;
   document.querySelectorAll('#view [data-act], #layer [data-act], #rateBoard [data-act]').forEach(el=>{
-    if(MANAGER_ONLY.has(el.dataset.act))el.remove();
+    const a=el.dataset.act;
+    if(!repo.canConfigure()&&MANAGER_ONLY.has(a))el.remove();
+    else if(!repo.canSetup()&&SETUP_ACTS.has(a))el.remove();
+    /* a closed day: nothing dated it can be written by the Manager */
+    else if(lock&&LOCK_ACTS.has(a)&&!el.closest('.modal'))el.remove();
+    else if(dayLocked(S.date)&&(a==='rates'||a==='saverates'))el.remove();
   });
-  /* Settings is view-only for a manager: every field is shown but locked,
-     except the bunk switcher. */
-  if(S.tab==='setup')document.querySelectorAll('#view input, #view select, #view textarea').forEach(el=>{
+  /* Settings is view-only where it cannot be saved */
+  if(S.tab==='setup'&&!repo.canSetup())document.querySelectorAll('#view input, #view select, #view textarea').forEach(el=>{
     if(el.dataset.act==='switchbunk'||el.closest('[data-act="switchbunk"]'))return;
+    el.disabled=true;
+  });
+  if(lock)document.querySelectorAll('#view input, #view select, #view textarea').forEach(el=>{
+    if(['custSearch','oilSearch','repPick'].includes(el.id)||el.type==='search')return;
     el.disabled=true;
   });
 }
@@ -653,8 +684,12 @@ function renderStatus(){
   el.title='Signed in as '+(SESSION_EMAIL||'')+' — '+(repo.role?roleName(repo.role):'');
 }
 function storageBanner(){
-  if(repo.canConfigure())return '';
-  return banner('<b>Manager login.</b> You run the day: shifts, oil sales, stock, expenses and credit. You can see PL Reports and Settings; rates, tanks, nozzles and products are changed by the admin.');
+  const lock=dayLocked(S.date)&&['shift','oil','stock','expense','credit'].includes(S.tab)
+    ?`<div class="banner bad" id="dayLockBanner"><b>🔒 ${dmy(S.date)} is closed.</b> Nothing for this day can be added or changed from a Manager login. Contact admin to make changes.</div>`:'';
+  if(repo.canConfigure())return lock;
+  return (repo.canSetup()
+    ?banner('<b>Manager login.</b> You run the day and the Settings. At the end of the day, <b>Close day</b> on Sales Entry; after that the day is locked and changes go through the admin.')
+    :banner('<b>Manager login.</b> You run the day: shifts, oil sales, stock, expenses and credit. You can see PL Reports and Settings; rates, tanks, nozzles and products are changed by the admin.'))+lock;
 }
 /* The database is missing supabase/fixes.sql. The app keeps working without
    it, so say plainly what is switched off and what to run — the alternative
@@ -664,7 +699,7 @@ function migrationBanner(){
   /* fixes_tracker.sql: only the admin is told, once, on the dashboard and Settings */
   const tr=(repo.trackerChecked&&repo.trackerChecked()&&!repo.trackerReady()&&repo.canConfigure()&&['dash','setup'].includes(S.tab))
     ?`<div class="banner warn" id="trackerBanner"><b>The December tracker update is not on this database yet.</b>
-      Everything saves as before; the cash closure, expenses per shift, indent no. and status on credit sales, customer email and address,
+      Everything saves as before; the cash closure, expenses per shift, indent no. on credit sales, customer email and address,
       comments on days and split payments on oil bills switch on once your BunkSoft administrator runs <code>supabase/fixes_tracker.sql</code>.</div>`:'';
   if(!repo.migrationChecked||!repo.migrationChecked()||repo.migrationReady())return tr;
   return `<div class="banner warn"><b>This database is one update behind.</b>
@@ -807,7 +842,9 @@ function vCashBook(){
         ${row('Opening cash in hand',money(c.opening))}
         ${row('Add: cash sales',money(c.T.cash))}
         ${row('Add: credit recovered in cash',money(c.recovCash))}
+        ${row('Add: oil sales in cash',money(c.oilCash))}
         ${row('Less: expenses paid in cash (office)','('+money(c.expCash).slice(1)+')')}
+        ${c.purCash?row('Less: oil purchases paid in cash','('+money(c.purCash).slice(1)+')'):''}
         ${c.expDrawer?row('Expenses paid from shift cash',`<span class="sub" title="Already out of the cash the shifts handed over">${money(c.expDrawer)} · already deducted</span>`):''}
         ${row('Less: deposited to bank','('+money(c.deposits).slice(1)+')')}
         <div class="rline big"><span>Closing cash in hand</span><span>${money(c.closing)}</span></div>
@@ -827,10 +864,12 @@ function vCashBook(){
         ${row('Bank transfer',money(c.T.bank))}
         ${row('Credit (unpaid)',money(c.T.credit))}
         <div class="rline big"><span>Total received</span><span>${money(c.T.received+c.T.credit)}</span></div>
-        ${row('Sale value for the day',money(c.T.fuel+c.T.other))}
+        ${row('Sale value for the day',money(c.T.fuel+c.T.other+oilDayTotal(S.date)),'')}
         <div class="rline big" style="background:${Math.abs(c.T.diff)<1?'var(--good-soft)':'var(--bad-soft)'};color:${Math.abs(c.T.diff)<1?'var(--good)':'var(--bad)'}">
           <span>Short / excess</span><span>${diffTxt(c.T.diff)}</span></div>
         ${row('Credit recovered by bank / UPI',money(c.recovBank))}
+        ${c.oilBank?row('Oil sales by UPI / card / others',money(c.oilBank)):''}
+        ${c.purBank?row('Less: oil purchases paid by bank / UPI / cheque','('+money(c.purBank).slice(1)+')'):''}
         <div class="rline big"><span>Into the bank today</span><span>${money(c.toBank)}</span></div>
       </div>
       <div class="pb" style="border-top:1px solid var(--line)">
@@ -864,14 +903,17 @@ function chartDonut(items,unit){
   if(!total)return '<div class="empty">Nothing sold on this date.</div>';
   const R=52,r=32,CX=60,CY=60,GAP=0.022;
   let a0=-Math.PI/2, arcs='';
-  items.forEach(it=>{
+  /* hover (tracker: the pie did not respond): every slice and legend row
+     carries its label, value and share; the handler below shows them */
+  const tip=(it,k)=>`class="slice" data-k="${k}" data-l="${esc(it.label)}" data-v="${nf(it.value,unit==='L'?2:0)}${unit==='L'?' L':''}" data-p="${(it.value/total*100).toFixed(1)}%" data-c="${it.color}"`;
+  items.forEach((it,k)=>{
     const frac=it.value/total, a1=a0+frac*Math.PI*2;
     const s=a0+GAP/2, e=Math.max(s+0.001,a1-GAP/2), large=(e-s)>Math.PI?1:0;
     const p=(rad,ang)=>[CX+rad*Math.cos(ang),CY+rad*Math.sin(ang)];
-    if(frac>0.995){ arcs+=`<circle cx="${CX}" cy="${CY}" r="${(R+r)/2}" fill="none" stroke-width="${R-r}" style="stroke:${it.color}"/>`; }
+    if(frac>0.995){ arcs+=`<circle ${tip(it,k)} cx="${CX}" cy="${CY}" r="${(R+r)/2}" fill="none" stroke-width="${R-r}" style="stroke:${it.color}"/>`; }
     else{
       const[x1,y1]=p(R,s),[x2,y2]=p(R,e),[x3,y3]=p(r,e),[x4,y4]=p(r,s);
-      arcs+=`<path d="M${x1} ${y1}A${R} ${R} 0 ${large} 1 ${x2} ${y2}L${x3} ${y3}A${r} ${r} 0 ${large} 0 ${x4} ${y4}Z" style="fill:${it.color}"/>`;
+      arcs+=`<path ${tip(it,k)} d="M${x1} ${y1}A${R} ${R} 0 ${large} 1 ${x2} ${y2}L${x3} ${y3}A${r} ${r} 0 ${large} 0 ${x4} ${y4}Z" style="fill:${it.color}"/>`;
     }
     a0=a1;
   });
@@ -880,7 +922,7 @@ function chartDonut(items,unit){
       <text x="${CX}" y="${CY-2}" text-anchor="middle" style="fill:var(--ink);font-family:var(--fd);font-size:15px;font-weight:700">${nf(total,0)}</text>
       <text x="${CX}" y="${CY+11}" text-anchor="middle" style="fill:var(--ink-3);font-family:var(--fb);font-size:8px">${unit==='L'?'litres':'total'}</text>
     </svg>
-    <div class="dlegend">${items.map(it=>`<div class="dlrow"><i class="dot" style="background:${it.color}"></i>
+    <div class="dlegend">${items.map((it,k)=>`<div class="dlrow" ${tip(it,k).replace('class="slice"','')}><i class="dot" style="background:${it.color}"></i>
       <span>${esc(it.label)}</span><i>${Math.round(it.value/total*100)}%</i><b>${nf(it.value,0)}${unit==='L'?' L':''}</b></div>`).join('')}</div>`;
 }
 /* A tank holds nothing less than nothing. A negative book figure is arithmetic,
@@ -955,7 +997,7 @@ function chartStacked(days){
       bars+=`<text x="${x(i)}" y="${H-10}" text-anchor="middle" style="fill:var(--ink-3);font-family:var(--fm);font-size:var(--lbl,8px)">${dshort(d.date)}</text>`;
   });
   const data=days.map(d=>({date:d.date,vals:val(d)}));
-  window.__chart={data,prods:prods.map(p=>p.short),mode:S.chartMode};
+  window.__chart={data,prods:prods.map(p=>p.short),cols:prods.map(p=>pcol(p.id)),mode:S.chartMode};
   return `<div class="chartwrap"><svg class="chart" id="trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="Daily fuel sales, last ${days.length} days">
     ${ticks}<line x1="${PL}" x2="${W-PR}" y1="${PT+ih}" y2="${PT+ih}" stroke="var(--line-2)" stroke-width="1"/>${bars}
   </svg></div>
@@ -987,9 +1029,56 @@ window.addEventListener('resize',()=>{
 function niceStep(max){const raw=max/4,mag=Math.pow(10,Math.floor(Math.log10(raw)||0)),n=raw/mag;return (n<=1?1:n<=2?2:n<=5?5:10)*mag;}
 function compact(v){return v>=1e7?'₹'+(v/1e7).toFixed(1)+'cr':v>=1e5?'₹'+(v/1e5).toFixed(1)+'L':v>=1000?'₹'+Math.round(v/1000)+'k':'₹'+Math.round(v);}
 
+/* ---------------- Close day (v2.0.0) ----------------
+   At the end of the day the Manager closes it. From then on nothing dated
+   that day can be added, changed or removed from a Manager login — the
+   database refuses it too — and an Admin can reopen it. */
+function shiftsOpen(d){
+  const day=getDay(d);
+  return (S.config.shifts||[]).filter(n=>{ const sh=day.shifts[n]; if(!sh||sh.closed)return false;
+    const t=shiftTotals(day,n); return t.qty>0||t.accounted>0||!!sh.id; });
+}
+function vDayBar(){
+  if(!repo.v2Ready())return '';
+  const day=getDay(S.date), closed=!!day.closed;
+  const T=dayTotals(S.date), open=shiftsOpen(S.date), cfg=S.config.shifts||[];
+  const closedN=cfg.filter(n=>day.shifts[n]?.closed).length;
+  return `<div class="daybar ${closed?'closed':''}" id="dayBar">
+    <div class="dbstate">${closed
+      ?`<span class="pill ok">Day closed</span><span class="sub">${day.closedBy?'by '+esc(day.closedBy)+' · ':''}${day.closedAt?esc(new Date(day.closedAt).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})):''}</span>`
+      :`<span class="pill wr">Day open</span><span class="sub">${closedN} of ${cfg.length} shifts closed · sales ${money(T.fuel+T.other+oilDayTotal(S.date))}</span>`}</div>
+    <span class="spacer"></span>
+    ${closed
+      ?(repo.canConfigure()?`<button class="btn ghost sm" data-act="reopenday">Reopen day</button>`:'<span class="sub">Locked · contact admin to make changes</span>')
+      :(S.date<=today()&&inOpWindow(S.date)?`<button class="btn sm" data-act="closeday">Close day</button>`:'')}
+  </div>`;
+}
+function openCloseDay(){
+  const d=S.date, T=dayTotals(d), open=shiftsOpen(d), oil=oilDayTotal(d);
+  const C=cashBook(d);
+  S.modal=wrapModal('Close day · '+dmy(d),
+    `${open.length?`<div class="banner ${repo.canConfigure()?'warn':'bad'}" style="margin-top:0"><b>${open.map(esc).join(', ')} ${open.length>1?'are':'is'} not closed yet.</b>
+       ${repo.canConfigure()?'You can still close the day; the shift stays as it is.':'Save &amp; close every shift first.'}</div>`:''}
+     <div class="kvgrid">
+       <div><span>Fuel sold</span><b>${nf(T.qty,2)} L</b></div>
+       <div><span>Total sales</span><b>${money(T.fuel+T.other+oil)}</b></div>
+       <div><span>Collected</span><b>${money(T.received)}</b></div>
+       <div><span>Credit</span><b>${money(T.credit)}</b></div>
+       <div><span>Expenses</span><b>${money(T.expenses)}</b></div>
+       <div><span>Short / excess</span><b class="${diffCls(T.diff)}">${diffTxt(T.diff)}</b></div>
+       <div><span>Oil sales</span><b>${money(oil)}</b></div>
+       <div><span>Closing cash in hand</span><b>${money(C.closing)}</b></div>
+     </div>
+     <div class="setupnote" style="margin:14px 0 0">After the day is closed, <b>nothing dated ${dmy(d)} can be added, changed or removed from a Manager login</b> —
+       shifts, credit, payments, expenses, stock and oil. Changes then go through the admin, who can reopen the day.</div>`,
+    `<button class="btn ghost" data-act="closemodal">Cancel</button>
+     ${open.length&&!repo.canConfigure()?'':`<button class="btn" data-act="confirmcloseday">Close ${dmy(d)}</button>`}`);
+  render();
+}
+
 /* ---------------- shift entry ---------------- */
 /* Tracker F-2: pick the customer and their vehicles come up; the slip carries
-   bill no., indent no., a rate that can differ from the board, a status and
+   bill no., indent no., a rate that can differ from the board and
    a comment. O-3: going near or over the credit limit is said before Add. */
 function creditSlipForm(day){
   const custs=S.customers.slice().sort((a,b)=>a.name.localeCompare(b.name));
@@ -1006,8 +1095,7 @@ function creditSlipForm(day){
     </div>
     <div class="fr" style="margin-top:10px">
       <label class="f"><span>Bill no.</span><input type="text" id="cr_slip" placeholder="e.g. 1284"></label>
-      ${tr?`<label class="f"><span>Indent no.</span><input type="text" id="cr_indent" placeholder="customer's indent"></label>
-      <label class="f"><span>Status</span><select id="cr_status">${SLIP_STATUS.map(x=>`<option>${x}</option>`).join('')}</select></label>`:''}
+      ${tr?`<label class="f"><span>Indent no.</span><input type="text" id="cr_indent" placeholder="customer's indent"></label>`:''}
       <label class="f grow"><span>Comments</span><input type="text" id="cr_note" maxlength="120" placeholder="driver, purpose …"></label>
       <button class="btn" data-act="addcredit">Add credit sale</button>
     </div>
@@ -1053,12 +1141,14 @@ const DS_DAYS=31;
 function dailyRows(from,to){
   return Object.keys(S.days).filter(d=>d>=from&&d<=to).sort().reverse().map(d=>{
     const day=S.days[d], T=dayTotals(d);
-    const names=Object.keys(day.shifts||{}); if(!names.length&&!(day.expenses||[]).length)return null;
+    const names=Object.keys(day.shifts||{}); if(!names.length&&!(day.expenses||[]).length&&!day.closed&&!(day.oilBills||[]).length)return null;
     const cfg=S.config.shifts||[];
-    const allClosed=cfg.length>0&&cfg.every(n=>day.shifts[n]&&day.shifts[n].closed);
-    const closedAt=names.map(n=>day.shifts[n].closedAtISO).filter(Boolean).sort().pop()||null;
+    /* v2.0.0: Closed means the day was closed (Close day); before that
+       migration it meant every shift was closed */
+    const allClosed=repo.v2Ready()?!!day.closed:(cfg.length>0&&cfg.every(n=>day.shifts[n]&&day.shifts[n].closed));
+    const closedAt=repo.v2Ready()?(day.closedAt||null):(names.map(n=>day.shifts[n].closedAtISO).filter(Boolean).sort().pop()||null);
     const oil=oilDayTotal(d);
-    return {date:d,T,oil,total:T.fuel+T.other+oil,status:allClosed?'Closed':'Open',closedAt:allClosed?closedAt:null,note:day.note||''};
+    return {date:d,T,oil,total:T.fuel+T.other+oil,status:allClosed?'Closed':'Open',closedAt:allClosed?closedAt:null,closedBy:day.closedBy||'',note:day.note||''};
   }).filter(Boolean);
 }
 function vDailyRecords(){
@@ -1077,7 +1167,7 @@ function vDailyRecords(){
         <td><span class="pill ${r.status==='Closed'?'ok':'wr'}">${r.status}</span></td>
         <td class="num nowrap">${r.closedAt?esc(new Date(r.closedAt).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})):'—'}</td>
         <td style="color:var(--ink-2);max-width:220px">${esc(r.note||'—')}</td>
-        <td class="r nowrap">${TR()&&inOpWindow(r.date)?`<button class="btn ghost sm" data-act="daynote" data-date="${r.date}" title="Comment">✎</button> `:''}<button class="btn ghost sm" data-act="openday" data-date="${r.date}">Open</button></td></tr>`).join('')
+        <td class="r nowrap">${TR()&&inOpWindow(r.date)&&!dayLocked(r.date)?`<button class="btn ghost sm" data-act="daynote" data-date="${r.date}" title="Comment">✎</button> `:''}<button class="btn ghost sm" data-act="openday" data-date="${r.date}">Open</button></td></tr>`).join('')
         ||`<tr><td colspan="11" class="empty">${missingDays(from,to).length?'Loading…':'No sales recorded in these days.'}</td></tr>`}
       </tbody></table></div>${pager(pg)}</div>
   </div>`;
@@ -1113,7 +1203,7 @@ function ensureOilRange(from,to){
 }
 /* forget one day's bills so the next read is fresh (after a bill or a cancel) */
 function dropOilDay(d){ S.oilDayLoaded?.delete(d); if(S.oilDays)delete S.oilDays[d]; Object.keys(S.loading||{}).forEach(k=>{ if(k.startsWith('oil|'))delete S.loading[k]; }); }
-const oilBillsOn=d=>(S.oilDays?.[d]||[]).filter(b=>!b.voided);
+const oilBillsOn=d=>((S.days[d]&&Array.isArray(S.days[d].oilBills)?S.days[d].oilBills:S.oilDays?.[d])||[]).filter(b=>!b.voided);
 const oilDayTotal=d=>oilBillsOn(d).reduce((a,b)=>a+num(b.grand),0);
 
 function vShift(){
@@ -1127,7 +1217,7 @@ function vShift(){
     ?'This shift is closed and handed over'+(sh.closedAt?' (at '+esc(sh.closedAt)+')':'')+'. Only the owner or a manager can change it.'
     :readOnlyReason();
   const ro=!!lockReason, dis=ro?' disabled':'';
-  return `
+  return `${vDayBar()}
   <div class="panel${ro?' ro':''}">
     <div class="ph">
       <h2>Shift entry</h2><span class="hint">${dmy(S.date)}</span><span class="spacer"></span>
@@ -1169,16 +1259,15 @@ function vShift(){
       ${sh.closed&&sh.ratesAtClose?`<div class="setupnote">Valued at the rates this shift was closed at. Later rate revisions do not restate it.</div>`:''}
 
       <div class="sectitle">Credit sales (udhaar)</div>
-      <div class="tw"><table id="creditTable"><thead><tr><th>Customer</th><th>Vehicle</th><th>Bill no.</th><th>Indent no.</th><th class="r">Litres</th><th class="r">Rate</th><th class="r">Amount</th><th>Status</th><th>Comments</th><th></th></tr></thead>
+      <div class="tw"><table id="creditTable"><thead><tr><th>Customer</th><th>Vehicle</th><th>Bill no.</th><th>Indent no.</th><th class="r">Litres</th><th class="r">Rate</th><th class="r">Amount</th><th>Comments</th><th></th></tr></thead>
         <tbody id="creditRows">${(sh.credit||[]).map(c=>{const cu=cust(c.cust);return `<tr>
           <td>${esc(cu?cu.name:'Deleted account')}</td><td class="num">${esc(c.vehicle||'—')}</td><td class="num">${esc(c.slip||'—')}</td>
           <td class="num">${esc(c.indent||'—')}</td>
           <td class="r num">${c.qty?nf(c.qty,2):'—'}</td><td class="r num">${c.rate!=null?nf(c.rate,2):(c.qty?nf(num(c.amount)/num(c.qty),2):'—')}</td>
           <td class="r num">${money(c.amount)}</td>
-          <td>${c.status?`<span class="pill ${c.status==='Paid'?'ok':c.status==='Billed'?'':'wr'}">${esc(c.status)}</span>`:'—'}</td>
           <td style="color:var(--ink-2)">${esc(c.note||'—')}</td>
           <td class="r">${ro?'':`<button class="x" data-act="delcredit" data-id="${esc(c.id)}" title="Remove slip">✕</button>`}</td></tr>`;}).join('')
-          ||'<tr><td colspan="10" class="empty">No credit sales in this shift.</td></tr>'}
+          ||'<tr><td colspan="9" class="empty">No credit sales in this shift.</td></tr>'}
         </tbody></table></div>
       ${(day.unassignedCredit||[]).length?`<div class="setupnote" style="border-color:var(--wrn,#caa)">
         <b>${plural(day.unassignedCredit.length,'slip')} on this day belongs to no shift</b> — the shift it was entered in was cleared.
@@ -1431,14 +1520,16 @@ function vOil(){
         <div class="seg" role="tablist">
           <button role="tab" data-act="oilview" data-v="products" aria-selected="${view==='products'}">Products</button>
           <button role="tab" data-act="oilview" data-v="bills" aria-selected="${view==='bills'}">Bills <span class="cnt">${(sales||[]).length}</span></button>
+          ${repo.v2Ready()?`<button role="tab" data-act="oilview" data-v="purchase" aria-selected="${view==='purchase'}">Purchase <span class="cnt">${getDay(S.date).purBills.filter(b=>!b.voided).length}</span></button>`:''}
         </div><span class="spacer"></span>
-        ${view==='products'?`<input type="search" id="oilSearch" class="search" placeholder="Search oils…" value="${esc(S.oilQuery||'')}" aria-label="Search oils">`:''}
+        ${view==='products'||view==='purchase'?`<input type="search" id="oilSearch" class="search" placeholder="Search oils…" value="${esc(S.oilQuery||'')}" aria-label="Search oils">`:''}
       </div>
-      ${view==='products'
+      ${view==='purchase'?vPurchaseList(found)
+        :view==='products'
         ? (oils.length?`<div class="tw"><table id="oilTable">
             <thead><tr><th>Product</th><th class="r">Unit price</th><th class="r">Stock</th><th class="r">Quantity · Add to cart</th></tr></thead>
             <tbody>${prodRows||`<tr><td colspan="4" class="empty">No oil matches "${esc(S.oilQuery||'')}".</td></tr>`}</tbody></table></div>${pager(opg)}`
-          :`<div class="empty">No oils yet. ${repo.canConfigure()?'Add them under <b>Settings → Lubricant oils</b>.':'Ask the owner to add them in Settings.'}</div>`)
+          :`<div class="empty">No oils yet. ${repo.canSetup()?'Add them under <b>Settings → Lubricant oils</b>.':'Ask the owner to add them in Settings.'}</div>`)
         : `<div class="tw"><table id="billTable">
             <thead><tr><th>Bill</th><th>Time</th><th>Customer</th><th>Items</th><th>Paid by</th><th class="r">Amount</th><th></th></tr></thead>
             <tbody>${sales===null?'<tr><td colspan="7" class="empty">Loading the bills…</td></tr>'
@@ -1446,7 +1537,7 @@ function vOil(){
             ${live.length?`<tfoot><tr class="totalrow"><td colspan="5">${byMode.filter(m=>m[1]).map(m=>esc(m[0])+' '+money(m[1])).join(' · ')}</td>
               <td class="r num">${money2(live.reduce((a,x)=>a+x.grand,0))}</td><td></td></tr></tfoot>`:''}</table></div>${pager(bpg)}`}
     </div>
-    <div class="panel cartpanel" style="margin:0">
+    ${view==='purchase'?vPurCart():`<div class="panel cartpanel" style="margin:0">
       <div class="ph"><h2>Cart</h2><span class="pill">${plural(cartCount(),'item')}</span><span class="spacer"></span>
         ${lines.length?'<button class="btn ghost sm" data-act="oilclear">Clear</button>':''}</div>
       <div class="pb">
@@ -1460,8 +1551,149 @@ function vOil(){
           <button class="btn wide" data-act="oilcheckout">Proceed to checkout</button>`
         :`<div class="empty" style="padding:30px 8px">The cart is empty.<br>Add oils from the list to start a bill.</div>`}
       </div>
+    </div>`}
+  </div>`;
+}
+
+/* ---------------- oil purchase (v2.0.0) ----------------
+   Buying oils works like billing them, the other way round: pick each oil
+   with its quantity and purchase rate, add it to the purchase cart, then a
+   popup takes the supplier, the bill number and how the supplier was paid.
+   Stock goes up, the oil's purchase rate is updated, the lines land on the
+   day's purchase invoice, and what was paid in cash leaves the cash book. */
+const PUR_MODES=['Cash','Credit','UPI','Bank transfer','Cheque'];
+const purLines=()=>Object.entries(S.purCart||{}).map(([id,x])=>{const o=oilOf(id);
+  return o?{o,q:num(x.q),rate:num(x.rate),amt:r2(num(x.q)*num(x.rate)),gst:num(o.gst)}:null;}).filter(Boolean);
+const gstIn=(amt,g)=>r2(amt-amt/(1+num(g)/100));
+function vPurchaseList(found){
+  const pg=pageOf('purlist',found,15), day=getDay(S.date);
+  const bills=day.purBills||[], live=bills.filter(b=>!b.voided), bpg=pageOf('purbills',bills.slice().reverse(),10);
+  const byMode=PUR_MODES.map(m=>[m,live.filter(b=>b.mode===m).reduce((a,b)=>a+num(b.total),0)]).filter(x=>x[1]);
+  return `<div class="tw"><table id="purOilTable">
+      <thead><tr><th>Product</th><th class="r">Last purchase rate</th><th class="r">Stock</th><th class="r">Qty · Rate ₹ · Add to cart</th></tr></thead>
+      <tbody>${pg.rows.map(o=>{const inCart=(S.purCart||{})[o.id];return `<tr data-purrow="${esc(o.id)}">
+        <td><div class="pname">${esc(o.name)}</div><div class="sub">SKU ${esc(o.sku)}${num(o.gst)?' · GST '+nf(o.gst,0)+'%':''}</div></td>
+        <td class="r num">${num(o.buy)?money2(o.buy):'<span class="sub">—</span>'}</td>
+        <td class="r num">${nf(Math.max(0,num(o.stock)),0)}</td>
+        <td class="r"><div class="addcell">
+          <input type="number" min="1" step="1" value="1" class="qtyin" data-pq="${esc(o.id)}" aria-label="Pieces of ${esc(o.name)}">
+          <input type="number" min="0.01" step="0.01" class="qtyin rate" data-pr="${esc(o.id)}" value="${num(o.buy)||''}" placeholder="rate" aria-label="Purchase rate of ${esc(o.name)}">
+          <button class="btn sm" data-act="purcart" data-id="${esc(o.id)}">${inCart?'Add more':'Add to cart'}</button></div></td></tr>`;}).join('')
+        ||'<tr><td colspan="4" class="empty">No oil matches that search.</td></tr>'}</tbody></table></div>${pager(pg)}
+    <div class="pb" style="padding-top:6px">
+      <div class="sectitle" style="margin-top:6px">Purchase bills · ${dmy(S.date)}</div>
+      <div class="tw boxed" style="margin-top:0"><table id="purBillTable">
+        <thead><tr><th>Bill</th><th>Time</th><th>Supplier</th><th>Supplier bill</th><th>Paid by</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Balance</th><th></th></tr></thead>
+        <tbody>${bpg.rows.map(b=>`<tr class="${b.voided?'voided':''}">
+          <td class="num">PB-${b.bill}</td><td class="num">${esc(b.time)}</td><td>${esc(b.supplier||'—')}</td><td>${esc(b.ref||'—')}</td>
+          <td><span class="pill ${b.mode==='Credit'?'wr':''}">${esc(b.mode)}</span>${b.voided?' <span class="pill no">cancelled</span>':''}</td>
+          <td class="r num">${money2(b.total)}</td><td class="r num">${money2(b.paid)}</td><td class="r num ${b.balance>0.005&&!b.voided?'wrn':''}">${money2(b.balance)}</td>
+          <td class="r nowrap"><button class="btn ghost sm" data-act="purbill" data-id="${esc(b.id)}">View</button>
+            ${b.voided?'':`<button class="x" data-act="voidpur" data-id="${esc(b.id)}" title="Cancel this purchase bill">✕</button>`}</td></tr>`).join('')
+          ||'<tr><td colspan="9" class="empty">No purchase bills on this date.</td></tr>'}</tbody>
+        ${live.length?`<tfoot><tr class="totalrow"><td colspan="5">${byMode.map(m=>esc(m[0])+' '+money(m[1])).join(' · ')}</td>
+          <td class="r num">${money2(live.reduce((a,b)=>a+b.total,0))}</td><td class="r num">${money2(live.reduce((a,b)=>a+b.paid,0))}</td>
+          <td class="r num">${money2(live.reduce((a,b)=>a+b.balance,0))}</td><td></td></tr></tfoot>`:''}
+      </table></div>${pager(bpg)}
+    </div>`;
+}
+function vPurCart(){
+  const lines=purLines(), total=lines.reduce((a,l)=>a+l.amt,0), gst=lines.reduce((a,l)=>a+gstIn(l.amt,l.gst),0);
+  return `<div class="panel cartpanel" style="margin:0" id="purCart">
+    <div class="ph"><h2>Purchase cart</h2><span class="pill">${plural(lines.length,'item')}</span><span class="spacer"></span>
+      ${lines.length?'<button class="btn ghost sm" data-act="purclear">Clear</button>':''}</div>
+    <div class="pb">
+      ${lines.length?`<div class="cart">${lines.map(l=>`<div class="cline">
+          <div class="cname">${esc(l.o.name)}<div class="sub">${money2(l.rate)} each</div></div>
+          <div class="stepper"><button data-act="purdec" data-id="${esc(l.o.id)}" aria-label="One less">−</button>
+            <span class="num">${l.q}</span><button data-act="purinc" data-id="${esc(l.o.id)}" aria-label="One more">+</button></div>
+          <div class="camt num">${money2(l.amt)}</div>
+          <button class="x" data-act="purrm" data-id="${esc(l.o.id)}" title="Remove">✕</button></div>`).join('')}</div>
+        <div class="ctotal sm"><span>GST included</span><span class="num">${money2(gst)}</span></div>
+        <div class="ctotal"><span>Total</span><span class="num">${money2(total)}</span></div>
+        <button class="btn wide" data-act="purcheckout">Proceed to purchase</button>`
+      :`<div class="empty" style="padding:30px 8px">The purchase cart is empty.<br>Enter pieces and the purchase rate, then Add to cart.</div>`}
     </div>
   </div>`;
+}
+function purCartAdd(id,n,rate){
+  const o=oilOf(id); if(!o)return;
+  const cart=S.purCart||(S.purCart={}), have=cart[id]||{q:0,rate:num(rate)||num(o.buy)};
+  const q=num(have.q)+n;
+  if(rate!==undefined){ if(!(num(rate)>0))return toast('Enter the purchase rate of '+o.name+'.'); have.rate=num(rate); }
+  if(n>0&&q!==Math.floor(q))return toast('Pieces are whole numbers.');
+  if(q<=0)delete cart[id]; else cart[id]={q,rate:have.rate};
+  render();
+}
+function openPurCheckout(){
+  const lines=purLines(); if(!lines.length)return toast('The purchase cart is empty.');
+  const total=r2(lines.reduce((a,l)=>a+l.amt,0)), gst=r2(lines.reduce((a,l)=>a+gstIn(l.amt,l.gst),0));
+  S.modal=wrapModal('Purchase · '+dmy(S.date),
+    `<div class="fr two">
+      <label class="f"><span>Supplier name</span><input type="text" id="pc_sup" maxlength="80" placeholder="e.g. Sri Lubes Agencies"></label>
+      <label class="f"><span>Supplier bill no.</span><input type="text" id="pc_ref" maxlength="40" placeholder="from the supplier's bill"></label>
+    </div>
+    <div class="tw boxed"><table id="pcItems">
+      <thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">GST %</th><th class="r">GST ₹</th><th class="r">Amount</th></tr></thead>
+      <tbody>${lines.map(l=>`<tr><td>${esc(l.o.name)}</td><td class="r num">${l.q}</td><td class="r num">${money2(l.rate)}</td>
+        <td class="r num">${nf(l.gst,0)}%</td><td class="r num">${money2(gstIn(l.amt,l.gst))}</td><td class="r num">${money2(l.amt)}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <div class="sumbox">
+      <div><span>Taxable value</span><span class="num">${money2(total-gst)}</span></div>
+      <div><span>GST</span><span class="num">${money2(gst)}</span></div>
+      <div class="grand"><span>Bill total</span><span class="num" id="pc_total" data-total="${total}">${money2(total)}</span></div>
+    </div>
+    <div class="fr two" style="margin-top:14px">
+      <label class="f"><span>Payment mode <b class="req" title="Required">*</b></span><select id="pc_mode">${PUR_MODES.map(m=>`<option>${m}</option>`).join('')}</select></label>
+      <label class="f"><span>Amount paid ₹</span><input type="number" id="pc_paid" min="0" step="0.01" value="${total.toFixed(2)}"></label>
+      <div class="f"><span>Balance to pay the supplier</span><div class="ro num" id="pc_bal">${money2(0)}</div></div>
+      <label class="f"><span>Note</span><input type="text" id="pc_note" maxlength="120" placeholder="optional"></label>
+    </div>
+    <div class="setupnote" style="margin:10px 0 0">Rates include GST. Stock goes up as soon as this is saved; a cash payment comes out of today's cash book.</div>`,
+    `<button class="btn ghost" data-act="closemodal">Cancel</button><button class="btn" data-act="pursubmit">Save purchase</button>`);
+  render();
+}
+function purCheckoutLive(e){
+  const total=num($('#pc_total')?.dataset.total);
+  if(e.target.id==='pc_mode'){ const p=$('#pc_paid'); if(p)p.value=(e.target.value==='Credit'?0:total).toFixed(2); }
+  const paid=num($('#pc_paid')?.value), bal=r2(total-paid), el=$('#pc_bal');
+  if(el){ el.textContent=money2(bal); el.style.color=bal<-0.005?'var(--bad)':bal>0.005?'var(--warn)':''; }
+}
+function submitPurchase(){
+  const lines=purLines(); if(!lines.length){S.modal=null;render();return toast('The purchase cart is empty.');}
+  const total=r2(lines.reduce((a,l)=>a+l.amt,0)), paid=num($('#pc_paid').value), mode=$('#pc_mode').value;
+  if(paid<0)return bad('#pc_paid','The amount paid cannot be negative.');
+  if(paid>total+0.005)return bad('#pc_paid','The amount paid cannot be more than the bill, '+money2(total)+'.');
+  const buy={supplier:$('#pc_sup').value.trim(),supplier_bill:$('#pc_ref').value.trim(),mode,paid,note:$('#pc_note').value.trim(),
+    items:lines.map(l=>({oil_id:l.o.id,qty:l.q,rate:l.rate}))};
+  let res=null;
+  return mutate(async()=>{ res=await repo.recordOilPurchase(S.date,buy); S.purCart={}; S.modal=null; await reloadOils(); },'')
+    .then(ok=>{ if(!ok||!res)return;
+      toast('Purchase bill PB-'+res.bill_no+' saved · '+money2(res.total)+(num(res.balance)>0.005?' · '+money2(res.balance)+' to pay':''));
+      openPurBill(res.id); });
+}
+function openPurBill(id){
+  const b=(getDay(S.date).purBills||[]).find(x=>x.id===id); if(!b)return;
+  S.modal=wrapModal('Purchase bill PB-'+b.bill+(b.voided?' · cancelled':''),
+    `<div class="kvgrid">
+      <div><span>Date</span><b>${dmy(b.day)} · ${esc(b.time)}</b></div>
+      <div><span>Supplier</span><b>${esc(b.supplier||'—')}</b></div>
+      <div><span>Supplier bill no.</span><b>${esc(b.ref||'—')}</b></div>
+      <div><span>Paid by</span><b>${esc(b.mode)}</b></div>
+    </div>
+    <div class="tw boxed"><table>
+      <thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">GST %</th><th class="r">Amount</th></tr></thead>
+      <tbody>${b.items.map(i=>`<tr><td>${esc(i.name)}</td><td class="r num">${nf(i.qty,0)}</td><td class="r num">${money2(i.rate)}</td>
+        <td class="r num">${nf(i.gst,0)}%</td><td class="r num">${money2(i.amount)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="sumbox">
+      <div><span>Taxable value</span><span class="num">${money2(b.total-b.gst)}</span></div>
+      <div><span>GST</span><span class="num">${money2(b.gst)}</span></div>
+      <div class="grand"><span>Bill total</span><span class="num">${money2(b.total)}</span></div>
+      <div><span>Paid (${esc(b.mode)})</span><span class="num">${money2(b.paid)}</span></div>
+      <div><span>Balance to pay</span><span class="num ${b.balance>0.005?'wrn':''}">${money2(b.balance)}</span></div>
+    </div>${b.note?`<div class="setupnote">${esc(b.note)}</div>`:''}`,
+    `<button class="btn ghost" data-act="closemodal">Close</button>`);
+  render();
 }
 
 function oilAdd(id,n){
@@ -1679,7 +1911,7 @@ function vOilInvoices(){
   if(list===undefined)return '<div class="empty">Loading the invoices…</div>';
   if(list===null)return `<div class="pb"><div class="banner warn" style="margin:0"><b>Purchase invoices need the latest December update.</b>
     Run <code>supabase/fixes_dec.sql</code> again in the Supabase SQL editor, then reload this page.</div></div>`;
-  const can=repo.canConfigure(), inv=purchaseOf(S.date), days=purchaseDays().filter(x=>x.day!==S.date);
+  const can=repo.canSetup()&&!dayLocked(S.date), inv=purchaseOf(S.date), days=purchaseDays().filter(x=>x.day!==S.date);
   const oils=oilList(), first=oils[0];
   return `<div class="pb">
       <div class="invhead">
@@ -1769,7 +2001,7 @@ async function pdfPurchase(day){
 /* Settings → Lubricant oils */
 function vOilSettings(){
   ensureOils();
-  const state=oilState(), can=repo.canConfigure(), oils=oilList();
+  const state=oilState(), can=repo.canSetup(), oils=oilList();
   const have=new Set(oils.map(o=>o.name.trim().toLowerCase()));
   const missingStd=STD_OILS.filter(n=>!have.has(n.toLowerCase())).length;
   const dis=can?'':' disabled';
@@ -1800,7 +2032,7 @@ function vOilSettings(){
   </div>`;
 }
 function openAddOil(){
-  if(!repo.canConfigure())return toast('Only the owner or a manager can add oils.');
+  if(!repo.canSetup())return toast('Only an admin can add oils.');
   S.modal=wrapModal('Add oil',
     `<div class="fr two">
       <label class="f span2"><span>Product name <b class="req" title="Required">*</b></span><input type="text" id="no_name" maxlength="60" placeholder="e.g. 20/40 - 1 Lit"></label>
@@ -2207,7 +2439,7 @@ function vReport(){
 const REPORTS=[
   ['daily','Daily sales'],['dailyprod','Daily sales by product'],['oilprod','Oil sales by product'],
   ['credit','Credit sales'],['expense','Expenses'],['cost','Petroleum cost'],
-  ['monthly','Monthly sales'],['price','Price report'],['tanks','Tanks report']
+  ['monthly','Monthly sales'],['price','Price report'],['tanks','Tanks report'],['purchase','Oil purchases']
 ];
 /* oils sold in a period: per day and oil, with its share of each bill's discount */
 function oilLines(from,to){
@@ -2239,7 +2471,7 @@ function reportDef(key,from,to){
     rows:()=>daysIn(from,to).map(d=>{const T=dayCols(d), day=S.days[d], cfg=S.config.shifts||[], oil=oilDayTotal(d);
       if(!Object.keys(day.shifts||{}).length&&!T.expenses&&!oil)return null;
       return {date:d,qty:T.qty,fuel:T.fuel,oil,other:T.other,total:T.fuel+T.other+oil,cash:T.cash,card:T.card,upi:T.upi,bank:T.bank,
-        credit:T.credit,exp:T.expenses,diff:T.diff,status:cfg.length&&cfg.every(n=>day.shifts[n]?.closed)?'Closed':'Open'};}).filter(Boolean).reverse()};
+        credit:T.credit,exp:T.expenses,diff:T.diff,status:(repo.v2Ready()?day.closed:cfg.length&&cfg.every(n=>day.shifts[n]?.closed))?'Closed':'Open'};}).filter(Boolean).reverse()};
   case 'dailyprod': return {title:'Daily sales by product',cols:[X('date','Date'),X('prod','Product'),N('qty','Litres','l'),N('rate','Avg rate','r'),
       N('amount','Sales'),N('cost','Cost'),N('margin','Margin')],
     rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>{const T=dayCols(d);
@@ -2252,10 +2484,11 @@ function reportDef(key,from,to){
       x.qty+=l.qty;x.amount+=l.amount;x.disc+=l.disc;x.net+=l.net;});
       return Object.values(by).sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:a.name.localeCompare(b.name));}};
   case 'credit': return {title:'Credit sales report',cols:[X('date','Date'),X('bill','Bill no.'),X('indent','Indent no.'),X('cust','Customer'),
-      X('vehicle','Vehicle'),X('prod','Product'),N('qty','Litres','l'),N('rate','Rate','r'),N('amount','Amount'),X('status','Status'),X('note','Comments')],
-    rows:()=>((S.creditRange&&S.creditRange.key===from+'|'+to&&S.creditRange.list)||[]).map(t=>({id:t.id,date:t.date,bill:t.slip||'—',indent:t.indent||'—',
+      X('vehicle','Vehicle'),X('prod','Product'),N('qty','Litres','l'),N('rate','Rate','r'),N('amount','Amount'),X('note','Comments')],
+    /* follow-up 5: one customer, or everyone */
+    rows:()=>((S.creditRange&&S.creditRange.key===from+'|'+to&&S.creditRange.list)||[]).filter(t=>!S.repCust||t.cust===S.repCust).map(t=>({id:t.id,date:t.date,bill:t.slip||'—',indent:t.indent||'—',
       cust:cust(t.cust)?.name||'(removed)',vehicle:t.vehicle||'—',prod:t.oil?'Oil bill':(prod(t.product)?.short||'—'),qty:t.qty||null,
-      rate:t.rate!=null?t.rate:(t.qty?t.amount/t.qty:null),amount:t.amount,status:t.status||'',note:t.note||''})).reverse(),
+      rate:t.rate!=null?t.rate:(t.qty?t.amount/t.qty:null),amount:t.amount,note:t.note||''})).reverse(),
     loading:()=>!(S.creditRange&&S.creditRange.key===from+'|'+to&&S.creditRange.list)};
   case 'expense': return {title:'Expense report',cols:[X('date','Date'),X('head','Type'),X('from','From'),X('mode','Paid by'),X('note','Note'),N('amount','Amount')],
     rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>(S.days[d].expenses||[]).forEach(e=>out.push({date:d,head:e.head,
@@ -2280,6 +2513,11 @@ function reportDef(key,from,to){
       S.config.products.filter(p=>!p.archived||r[p.id]).forEach(p=>{const x=r[p.id]; if(!x)return;
         out.push({date:d,prod:p.name,sell:num(x.sell),buy:num(x.buy),margin:num(x.sell)-num(x.buy)});});}); return out;},
     noTotal:true};
+  case 'purchase': return {title:'Oil purchase report',cols:[X('date','Date'),X('bill','Bill'),X('supplier','Supplier'),X('ref','Supplier bill'),
+      X('items','Items'),X('mode','Paid by'),N('gst','GST'),N('total','Total'),N('paid','Paid'),N('balance','Balance')],
+    rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>(S.days[d].purBills||[]).filter(b=>!b.voided).forEach(b=>out.push({date:d,
+      bill:'PB-'+b.bill,supplier:b.supplier||'—',ref:b.ref||'—',items:b.items.map(i=>nf(i.qty,0)+' × '+i.name).join(', '),mode:b.mode,
+      gst:b.gst,total:b.total,paid:b.paid,balance:b.balance}))); return out;}};
   case 'tanks': return {title:'Tanks report',cols:[X('date','Date'),X('tank','Tank'),X('prod','Product'),N('recv','Received L','l'),N('added','Added L','l'),
       N('sold','Sold L','l'),N('dipvar','Dip variation L','l'),X('now','Stock now')],
     rows:()=>{const out=[]; daysIn(from,to).reverse().forEach(d=>{const day=S.days[d];
@@ -2319,16 +2557,16 @@ function vReportTable(from,to){
   const loading=missingDays(from,to).length||(def.loading&&def.loading());
   const rows=def.rows(), pg=pageOf('rep-'+key,rows);
   const sums={}; if(!def.noTotal)def.cols.forEach(c=>{ if(c.num&&c.fmt!=='r')sums[c.k]=rows.reduce((a,r)=>a+num(r[c.k]),0); });
-  const canStatus=key==='credit'&&repo.canConfigure()&&TR();
   return `<div class="panel" id="reportPanel">
     <div class="ph"><h2>Reports</h2><span class="spacer"></span>
       <select id="repPick" aria-label="Choose a report">${REPORTS.map(([k,t])=>`<option value="${k}"${k===key?' selected':''}>${t}</option>`).join('')}</select>
+      ${key==='credit'?`<select id="repCust" aria-label="Customer"><option value="">All customers</option>${S.customers.slice().sort((a,b)=>a.name.localeCompare(b.name))
+        .map(c=>`<option value="${esc(c.id)}"${c.id===S.repCust?' selected':''}>${esc(c.name)}</option>`).join('')}</select>`:''}
       <button class="btn ghost sm" data-act="exportrep">Export CSV</button></div>
-    <div class="pb" style="padding-bottom:0"><div class="setupnote" style="margin:0">${esc(def.title)} · ${dmy(from)} – ${dmy(to)} · ${plural(rows.length,'row')}${loading?' · loading…':''}</div></div>
+    <div class="pb" style="padding-bottom:0"><div class="setupnote" style="margin:0">${esc(def.title)}${key==='credit'&&S.repCust?' · '+esc(cust(S.repCust)?.name||''):''} · ${dmy(from)} – ${dmy(to)} · ${plural(rows.length,'row')}${loading?' · loading…':''}</div></div>
     <div class="pb tight"><div class="tw"><table id="repTable" data-rep="${key}">
       <thead><tr>${def.cols.map(c=>`<th class="${c.num?'r':''}">${esc(c.label)}</th>`).join('')}</tr></thead>
       <tbody>${pg.rows.map(r=>`<tr>${def.cols.map(c=>{
-          if(c.k==='status'&&canStatus&&r.id)return `<td><select class="mini" data-slipstatus="${esc(r.id)}">${SLIP_STATUS.map(x=>`<option${x===r.status?' selected':''}>${x}</option>`).join('')}</select></td>`;
           if(c.k==='status'&&r.status)return `<td><span class="pill ${/Closed|Paid/.test(r.status)?'ok':r.status==='Billed'?'':'wr'}">${esc(r.status)}</span></td>`;
           return `<td class="${c.num?'r num':c.k==='date'?'num nowrap':''}${c.fmt==='diff'?' '+diffCls(num(r[c.k])):''}">${repCell(c,r[c.k])}</td>`;}).join('')}</tr>`).join('')
         ||`<tr><td colspan="${def.cols.length}" class="empty">${loading?'Loading the period…':'Nothing in this period.'}</td></tr>`}
@@ -2345,7 +2583,8 @@ async function exportReport(){
       for(let d=from;d<=to;d=shiftDate(d,1)){by[d]=[];got.add(d);} l.forEach(x=>(by[x.day]=by[x.day]||[]).push(x)); }catch(_){} }
   if(key==='credit'){ try{ S.creditRange={key:from+'|'+to,list:await repo.loadCreditSales(from,to)}; }catch(e){ return toast(e.message||'Could not load the credit sales.'); } }
   const def=reportDef(key,from,to), rows=def.rows();
-  const out=[[def.title,S.config.station],['Period',from+' to '+to],[],def.cols.map(c=>c.label)];
+  const out=[[def.title,S.config.station],['Period',from+' to '+to],
+    ...(key==='credit'&&S.repCust?[['Customer',cust(S.repCust)?.name||'']]:[]),[],def.cols.map(c=>c.label)];
   rows.forEach(r=>out.push(def.cols.map(c=>repCell(c,r[c.k],true))));
   if(!def.noTotal&&rows.length)out.push(def.cols.map((c,i)=>i===0?'Total':c.num&&c.fmt!=='r'?rows.reduce((a,r)=>a+num(r[c.k]),0).toFixed(2):''));
   csv(key+'-report-'+from+'-to-'+to+'.csv',out);
@@ -2415,7 +2654,7 @@ function vSetup(){
       </tbody></table></div>
       <div class="pb" style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" data-act="savetanks">Save tanks</button>
         <button class="btn ghost" data-act="addtank">Add tank</button></div>
-      ${repo.canConfigure()&&S.tanks.length?`<div class="pb" style="padding-top:0">
+      ${repo.canSetup()&&S.tanks.length?`<div class="pb" style="padding-top:0">
         <div class="sectitle" style="margin-top:0">Opening stock</div>
         <div class="setupnote" style="margin:0 0 10px">For a tank that is new to BunkSoft: enter what is in it today, from the dip chart.
           It is refused once a tank has any sale, delivery or dip on record — from then on, a dip on the Stock page corrects it.</div>
@@ -2600,7 +2839,24 @@ function wireLive(){
 
 /* ============================ chart hover ============================ */
 let tipEl=null;
+function donutHover(e){
+  const sl=e.target.closest?.('svg.donut .slice, .dlegend .dlrow');
+  const donuts=document.querySelectorAll('svg.donut');
+  if(!sl){ donuts.forEach(d=>{ d.classList.remove('hov'); d.querySelectorAll('.slice.on').forEach(x=>x.classList.remove('on')); });
+    document.querySelectorAll('.dlrow.on').forEach(x=>x.classList.remove('on')); return false; }
+  const box=sl.closest('.panel')||document, k=sl.dataset.k;
+  box.querySelectorAll('svg.donut').forEach(d=>d.classList.add('hov'));
+  box.querySelectorAll('svg.donut .slice').forEach(x=>x.classList.toggle('on',x.dataset.k===k));
+  box.querySelectorAll('.dlegend .dlrow').forEach(x=>x.classList.toggle('on',x.dataset.k===k));
+  if(!tipEl){tipEl=document.createElement('div');tipEl.className='tip';$('#layer').appendChild(tipEl);}
+  tipEl.innerHTML=`<div class="tt"><i class="dot" style="display:inline-block;background:${esc(sl.dataset.c)}"></i> ${esc(sl.dataset.l)}</div>
+    <div class="tr"><span>Sold</span><span>${esc(sl.dataset.v)}</span></div><div class="tr"><span>Share</span><span>${esc(sl.dataset.p)}</span></div>`;
+  tipEl.style.left=Math.min(window.innerWidth-190,e.clientX+14)+'px';
+  tipEl.style.top=Math.max(8,e.clientY-60)+'px';
+  return true;
+}
 document.addEventListener('mousemove',e=>{
+  if(donutHover(e))return;
   const hit=e.target.closest?.('#trend .hit');
   if(!hit){if(tipEl){tipEl.remove();tipEl=null;}return;}
   /* __chart is written when a chart renders; a stale hit area after a tab
@@ -2610,7 +2866,7 @@ document.addEventListener('mousemove',e=>{
   if(!tipEl){tipEl=document.createElement('div');tipEl.className='tip';$('#layer').appendChild(tipEl);}
   const tot=row.vals.reduce((a,b)=>a+b,0);
   tipEl.innerHTML=`<div class="tt">${dmy(row.date)}</div>`+
-    c.prods.map((p,k)=>row.vals[k]>0?`<div class="tr"><span><i class="dot" style="display:inline-block;background:${CC[k%5]}"></i> ${esc(p)}</span><span>${c.mode==='value'?money(row.vals[k]):nf(row.vals[k],0)+' L'}</span></div>`:'').join('')+
+    c.prods.map((p,k)=>row.vals[k]>0?`<div class="tr"><span><i class="dot" style="display:inline-block;background:${c.cols?.[k]||CC[k%5]}"></i> ${esc(p)}</span><span>${c.mode==='value'?money(row.vals[k]):nf(row.vals[k],0)+' L'}</span></div>`:'').join('')+
     `<div class="tr" style="border-top:1px solid var(--line);margin-top:4px;padding-top:4px"><span>Total</span><span>${c.mode==='value'?money(tot):nf(tot,0)+' L'}</span></div>`;
   tipEl.style.left=Math.min(window.innerWidth-190,e.clientX+14)+'px';
   tipEl.style.top=Math.max(8,e.clientY-70)+'px';
@@ -2632,6 +2888,7 @@ document.addEventListener('input',e=>{
       const el=$('#oilSearch'); if(el){ el.focus(); try{el.setSelectionRange(pos,pos);}catch(_){} } },180);
   }
   if(id&&id.startsWith('oc_'))checkoutLive(e);
+  if(id&&id.startsWith('pc_'))purCheckoutLive(e);
   if(id==='custSearch'){
     S.custQuery=e.target.value; (S.pg||(S.pg={})).customers=1; S.pg.credcust=1;
     clearTimeout(S._srch); S._srch=setTimeout(()=>{ const pos=e.target.selectionStart; render();
@@ -2641,6 +2898,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
   if(e.target.id==='repPick'){ S.rep=e.target.value; (S.pg||(S.pg={}))['rep-'+S.rep]=1; render(); return; }
+  if(e.target.id==='repCust'){ S.repCust=e.target.value; (S.pg||(S.pg={}))['rep-credit']=1; render(); return; }
   if(e.target.dataset&&e.target.dataset.slipstatus){
     const id=e.target.dataset.slipstatus, v=e.target.value;
     repo.setSlipStatus(id,v).then(()=>{ const t=(S.creditRange?.list||[]).find(x=>x.id===id); if(t)t.status=v;
@@ -2681,6 +2939,30 @@ document.addEventListener('click',async e=>{
       S.openUnlocked=!S.openUnlocked; render();
     },
     'closemodal':()=>{S.modal=null;render();},
+    'closeday':()=>openCloseDay(),
+    'purcart':()=>{ const id=b.dataset.id, q=num($(`[data-pq="${id}"]`)?.value||1), r=$(`[data-pr="${id}"]`)?.value;
+      if(!(q>0)||q!==Math.floor(q))return toast('Enter a whole number of pieces.');
+      return purCartAdd(id,q,r); },
+    'purinc':()=>purCartAdd(b.dataset.id,1),
+    'purdec':()=>purCartAdd(b.dataset.id,-1),
+    'purrm':()=>{ delete (S.purCart||{})[b.dataset.id]; render(); },
+    'purclear':()=>{ S.purCart={}; render(); },
+    'purcheckout':()=>openPurCheckout(),
+    'pursubmit':()=>submitPurchase(),
+    'purbill':()=>openPurBill(b.dataset.id),
+    'voidpur':()=>{ const x=(getDay(S.date).purBills||[]).find(y=>y.id===b.dataset.id); if(!x)return;
+      if(!confirm('Cancel purchase bill PB-'+x.bill+' ('+money2(x.total)+')?\n\nIts pieces come back out of stock. The bill stays on record, marked cancelled.'))return;
+      return mutate(async()=>{ await repo.voidOilPurchase(x.id); await reloadOils(); },'Purchase bill PB-'+x.bill+' cancelled.'); },
+    'confirmcloseday':()=>{
+      const d=S.date; S.modal=null;
+      if(shiftsOpen(d).length&&!repo.canConfigure())return toast('Save & close every shift first.');
+      return mutate(()=>repo.closeDay(d),dmy(d)+' is closed.');
+    },
+    'reopenday':()=>{
+      const d=S.date;
+      if(!confirm('Reopen '+dmy(d)+'?\n\nThe Manager will be able to change its entries again until it is closed.'))return;
+      return mutate(()=>repo.reopenDay(d),dmy(d)+' is open again.');
+    },
     /* ---- pagination, day links ---- */
     'pg':()=>{ (S.pg||(S.pg={}))[b.dataset.k]=+b.dataset.p||1; render();
       const el=document.querySelector(`[data-pager="${b.dataset.k}"]`); el?.closest('.panel')?.scrollIntoView({block:'nearest'}); },
@@ -2991,7 +3273,8 @@ document.addEventListener('click',async e=>{
   };
   if(!A[act])return;
   e.preventDefault();
-  if(MANAGER_ONLY.has(act)&&!repo.canConfigure())return toast('Only the owner or a manager can do that.');
+  if(MANAGER_ONLY.has(act)&&!repo.canConfigure())return toast('Only an admin can do that. Contact admin.');
+  if(SETUP_ACTS.has(act)&&!repo.canSetup())return toast('Only an admin can change Settings.');
   if(DATED.has(act)){ const why=readOnlyReason(); if(why)return toast(why); }
   await A[act]();
 });
@@ -3215,7 +3498,7 @@ function addCredit(){
   if(vehicle==='__other')vehicle=($('#cr_vehother')?.value||'').trim();
   const slip={cust:cid,product:pid,qty,amount:amt,vehicle,
     slip:$('#cr_slip').value.trim(),note:($('#cr_note')?.value||'').trim(),
-    indent:($('#cr_indent')?.value||'').trim(),status:$('#cr_status')?.value||'Pending',
+    indent:($('#cr_indent')?.value||'').trim(),
     /* a rate is kept only when it is not simply the day's board rate */
     rate:qty>0?rate:null};
   const sh=day.shifts[nm];
@@ -3323,7 +3606,7 @@ function openRates(){
 }
 /* ---- products ---- */
 function openProdForm(){
-  if(!repo.canConfigure())return toast('Only the owner or a manager can add products.');
+  if(!repo.canSetup())return toast('Only an admin can add products.');
   const req='<b class="req" title="Required">*</b>';
   S.modal=wrapModal('New product',
     `<div class="fr">
@@ -4010,7 +4293,9 @@ async function pdfDay(date){
     ['Opening cash in hand',R(C.opening)],
     ['Add: cash sales',R(T.cash)],
     ['Add: credit recovered in cash',R(C.recovCash)],
+    ['Add: oil sales in cash',R(C.oilCash)],
     ['Less: expenses paid in cash (office)','('+R(C.expCash)+')'],
+    ...(C.purCash?[['Less: oil purchases paid in cash','('+R(C.purCash)+')']]:[]),
     ...(C.expDrawer?[['Expenses paid from shift cash (already out of cash sales)',R(C.expDrawer)]]:[]),
     ['Less: cash deposited to bank','('+R(C.deposits)+')'],
     ['Closing cash in hand (expected)',R(C.closing),true],
@@ -4023,6 +4308,8 @@ async function pdfDay(date){
   y=pdfRows(d,y,[
     [LBL.card,R(T.card)],[LBL.upi,R(T.upi)],['Bank transfer',R(T.bank)],
     ['Credit recovered by bank / UPI / cheque',R(C.recovBank)],
+    ...(C.oilBank?[['Oil sales by UPI / card / others',R(C.oilBank)]]:[]),
+    ...(C.purBank?[['Less: oil purchases paid by bank / UPI / cheque','('+R(C.purBank)+')']]:[]),
     ['Cash deposited to bank',R(C.deposits)],
     ['Less: expenses paid by bank / UPI / card','('+R(C.expBank)+')'],
     ['Net into the bank today',R(C.toBank),true]
@@ -4036,13 +4323,13 @@ async function pdfDay(date){
   }
 
   const slips=[]; (S.config.shifts||[]).forEach(nm=>(day.shifts[nm]?.credit||[]).forEach(c=>
-    slips.push([nm,cust(c.cust)?.name||'-',c.vehicle||'-',c.slip||'-',c.indent||'-',c.qty?nf(c.qty,2):'-',R(c.amount),c.status||'-'])));
+    slips.push([nm,cust(c.cust)?.name||'-',c.vehicle||'-',c.slip||'-',c.indent||'-',c.qty?nf(c.qty,2):'-',R(c.amount)])));
   /* Slips whose shift was cleared still owe money; they belong on the sheet. */
   (day.unassignedCredit||[]).forEach(c=>
-    slips.push(['(shift cleared)',cust(c.cust)?.name||'-',c.vehicle||'-',c.slip||'-',c.indent||'-',c.qty?nf(c.qty,2):'-',R(c.amount),c.status||'-']));
+    slips.push(['(shift cleared)',cust(c.cust)?.name||'-',c.vehicle||'-',c.slip||'-',c.indent||'-',c.qty?nf(c.qty,2):'-',R(c.amount)]));
   if(slips.length){
     y=pdfSec(d,y,'Credit sales');
-    y=pdfTable(d,y,['Shift','Customer','Vehicle','Bill no.','Indent no.','Litres','Amount','Status'],slips,{5:{halign:'right'},6:{halign:'right'}});
+    y=pdfTable(d,y,['Shift','Customer','Vehicle','Bill no.','Indent no.','Litres','Amount'],slips,{5:{halign:'right'},6:{halign:'right'}});
   }
   if((day.payments||[]).length){
     y=pdfSec(d,y,'Credit received');
@@ -4102,6 +4389,16 @@ async function pdfDay(date){
   y=pdfTable(d,y,['Product','Unit Price','Quantity','Total Amount','Available Stock'],
     invRows.length?invRows.map(l=>[l.name,R2(l.price),nf(l.qty,0),R2(l.amount),l.stock==null?'-':nf(l.stock,0)])
       :[['No oil invoices on this day','-','-','-','-']],{1:{halign:'right'},2:{halign:'right'},3:{halign:'right'},4:{halign:'right'}});
+
+  /* v2.0.0: oil bought that day */
+  const pbs=(day.purBills||[]).filter(b=>!b.voided);
+  if(pbs.length){
+    y=pdfSec(d,y,'Oil purchases');
+    y=pdfTable(d,y,['Bill','Supplier','Supplier bill','Items','Paid by','Total','Paid','Balance'],
+      pbs.map(b=>['PB-'+b.bill,b.supplier||'-',b.ref||'-',b.items.map(i=>nf(i.qty,0)+' x '+i.name).join(', '),b.mode,R2(b.total),R2(b.paid),R2(b.balance)])
+        .concat([[{content:'TOTAL',colSpan:5,styles:{fontStyle:'bold'}},...[pbs.reduce((a,b)=>a+b.total,0),pbs.reduce((a,b)=>a+b.paid,0),pbs.reduce((a,b)=>a+b.balance,0)]
+          .map(v=>({content:R2(v),styles:{fontStyle:'bold'}}))]]),{5:{halign:'right'},6:{halign:'right'},7:{halign:'right'}});
+  }
 
   y=pdfSec(d,y,'Profit and loss for the day');
   const cogs=Object.values(T.byProd).reduce((a,b)=>a+b.cost,0);

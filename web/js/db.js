@@ -146,6 +146,17 @@ async function checkTracker() {
   return TRACKER;
 }
 const T_ON = () => TRACKER === true;
+/* fixes_v2.sql (v2.0.0): Close day, the Manager in Settings, oil purchase
+   bills. Same pattern: without it everything works as in 1.9. */
+let V2 = null;
+async function checkV2() {
+  try {
+    const { error } = await sb.from('business_days').select('closed').limit(1);
+    V2 = !error;
+    if (error) console.warn('[BunkSoft] supabase/fixes_v2.sql has not been run on this database.', error.message);
+  } catch (e) { V2 = false; }
+  return V2;
+}
 /* Ledger rows, newest first, from credit_txns rows in that order and the
    customer's current balance. */
 function ledgerRows(list, balance) {
@@ -238,6 +249,11 @@ export const repo = {
   /* Has supabase/fixes_tracker.sql been applied? */
   trackerReady() { return TRACKER === true; },
   trackerChecked() { return TRACKER !== null; },
+  v2Ready() { return V2 === true; },
+  v2Checked() { return V2 !== null; },
+  /* Settings (products, rates, tanks, nozzles, oils, oil stock): the Admin
+     always; the Manager too once fixes_v2.sql is on the database. */
+  canSetup() { return this.canConfigure() || (V2 === true && this.role === 'operator'); },
 
   myBunks() { return run('my_bunks', sb.rpc('my_bunks')); },
 
@@ -285,6 +301,7 @@ export const repo = {
     /* Asked once per session, before anything that depends on it. */
     if (MIGRATION === null) await checkMigration();
     if (TRACKER === null) await checkTracker();
+    if (V2 === null) await checkV2();
     const [bunk, products, nozzles] = await Promise.all([
       run('bunk', sb.from('bunks').select('*').eq('id', this.bunkId).single()),
       run('products', sb.from('products').select('*').eq('bunk_id', this.bunkId).order('sort_order')),
@@ -479,6 +496,10 @@ export const repo = {
     ]);
     const day = this._assembleDay(date, dayRow, shifts, expenses, receipts, dips, deposits, payments);
     day.additions = await this.loadAdditions(date);
+    /* oil purchase bills: what was paid in cash leaves the cash book */
+    day.purBills = await this.loadOilPurchaseBills(date, date);
+    /* oil counter bills: their cash is in the drawer, so in the cash book */
+    try { day.oilBills = (await this.loadOilSales(date)) || []; } catch (e) { day.oilBills = []; }
     return day;
   },
   /* fixes_dec.sql: litres added to a tank without an invoice. An empty list on
@@ -500,6 +521,10 @@ export const repo = {
       rates: (dayRow && dayRow.rates) || {},
       openingCash: dayRow ? Number(dayRow.opening_cash) : 0,
       note: (dayRow && dayRow.note) || '',
+      /* fixes_v2.sql: Close day */
+      closed: !!(dayRow && dayRow.closed),
+      closedAt: (dayRow && dayRow.closed_at) || null,
+      closedBy: (dayRow && dayRow.closed_by_name) || '',
       cashCounted: dayRow && dayRow.cash_counted != null ? Number(dayRow.cash_counted) : null,
       shifts: {}, receipts: [], dips: [], expenses: [], payments: [], deposits: [],
       /* Credit slips whose shift was cleared; see attachCreditSlips. */
@@ -621,13 +646,17 @@ export const repo = {
     const gS = group(shifts), gE = group(expenses), gR = group(receipts),
           gD = group(dips), gDep = group(deposits), gT = group(txns);
     const dayRowBy = {}; (dayRows || []).forEach(r => dayRowBy[r.day] = r);
+    const gB = {}; (await this.loadOilPurchaseBills(from, to)).forEach(b => (gB[b.day] = gB[b.day] || []).push(b));
+    const gO = {}; (await this.loadOilSalesRange(from, to).catch(() => [])).forEach(b => (gO[b.day] = gO[b.day] || []).push(b));
     const out = {};
     const dates = new Set([...Object.keys(gS), ...Object.keys(gE), ...Object.keys(gR),
-      ...Object.keys(gD), ...Object.keys(gDep), ...Object.keys(gT), ...Object.keys(dayRowBy)]);
+      ...Object.keys(gD), ...Object.keys(gDep), ...Object.keys(gT), ...Object.keys(dayRowBy), ...Object.keys(gB), ...Object.keys(gO)]);
     dates.forEach(date => {
       const payments = (gT[date] || []).filter(t => t.kind === 'payment');
       const day = this._assembleDay(date, dayRowBy[date], gS[date], gE[date],
         gR[date], gD[date], gDep[date], payments);
+      day.purBills = gB[date] || [];
+      day.oilBills = gO[date] || [];
       const byShift = {}; Object.values(day.shifts).forEach(s => { if (s.id) byShift[s.id] = s; });
       (gT[date] || []).filter(t => t.kind === 'sale' && !isOilTxn(t)).forEach(t => {
         const slip = {
@@ -781,7 +810,6 @@ export const repo = {
     if (T_ON()) {
       row.indent_no = slip.indent || null;
       row.rate = slip.rate == null || slip.rate === '' ? null : Number(slip.rate);
-      row.status = slip.status || 'Pending';
     }
     return run('addCreditSlip', sb.from('credit_txns').insert(row).select('id').single());
   },
@@ -839,6 +867,45 @@ export const repo = {
     const list = [...(current || []), head];
     await runOne('addExpenseHead', sb.from('bunks').update({ expense_heads: list }).eq('id', this.bunkId).select('id'));
     return list;
+  },
+  /* Close day (fixes_v2.sql): any member, the Manager on today and
+     yesterday. Reopen: an Admin only. */
+  async closeDay(date) {
+    const { data, error } = await sb.rpc('close_day', { p_bunk: this.bunkId, p_day: date });
+    if (error) {
+      if (missingFunction(error)) throw new Error('Close day needs the latest update. Ask your BunkSoft administrator to run supabase/fixes_v2.sql.');
+      fail('closeDay', error);
+    }
+    return data;
+  },
+  async reopenDay(date) {
+    const { error } = await sb.rpc('reopen_day', { p_bunk: this.bunkId, p_day: date });
+    if (error) fail('reopenDay', error);
+  },
+  /* Oil purchase bills (fixes_v2.sql). */
+  async recordOilPurchase(date, buy) {
+    const { data, error } = await sb.rpc('record_oil_purchase', { p_bunk: this.bunkId, p_day: date, p_buy: buy });
+    if (error) {
+      if (missingFunction(error)) throw new Error('Purchase bills need the latest update. Ask your BunkSoft administrator to run supabase/fixes_v2.sql.');
+      fail('recordOilPurchase', error);
+    }
+    return data;
+  },
+  async voidOilPurchase(id) {
+    const { error } = await sb.rpc('void_oil_purchase', { p_bunk: this.bunkId, p_id: id });
+    if (error) fail('voidOilPurchase', error);
+  },
+  async loadOilPurchaseBills(from, to) {
+    if (V2 !== true) return [];
+    const { data, error } = await sb.from('oil_purchases').select('*')
+      .eq('bunk_id', this.bunkId).gte('day', from).lte('day', to).order('day').order('bill_no');
+    if (error) { if (missingTable(error)) return []; fail('oilPurchaseBills', error); }
+    return (data || []).map(b => ({
+      id: b.id, day: b.day, bill: b.bill_no, supplier: b.supplier || '', ref: b.supplier_bill || '',
+      items: b.items || [], total: Number(b.total), gst: Number(b.gst), mode: b.mode, paid: Number(b.paid),
+      balance: Number(b.total) - Number(b.paid), note: b.note || '', voided: !!b.voided,
+      time: new Date(b.created_at).toTimeString().slice(0, 5)
+    }));
   },
   /* The comment on a day, shown in the daily sales table. */
   saveDayNote(date, note) {

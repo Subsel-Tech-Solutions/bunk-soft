@@ -89,6 +89,9 @@ async function seedPlatform(){
       profiles:[{id,full_name:'Avinash S'}],products:[],tanks:[],nozzles:[],business_days:[],
       shifts:[],readings:[],credit_customers:[],credit_txns:[],fuel_receipts:[],
       dip_readings:[],expenses:[],cash_deposits:[],bunk_audit:[]}));
+    /* This suite checks the Manager as it was before fixes_v2.sql (Settings
+       read-only for them). role-e2e.mjs and v2-e2e.mjs cover v2. */
+    sessionStorage.setItem('__nov2','1');
     sessionStorage.setItem('__fakestate',JSON.stringify({
       users:[{id,email:'admin@subsel.in',password:'Subsel2026Admin',name:'Avinash S',
               created_at:new Date().toISOString(),suspended:false}], admins:[id], audit:[]}));

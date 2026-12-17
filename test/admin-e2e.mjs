@@ -131,6 +131,7 @@ async function seedAdmin() {
                 created_at: new Date().toISOString(), suspended: false }] };
     T.profiles.push({ id, full_name: 'Avinash S' });
     sessionStorage.setItem('__fakedb', JSON.stringify(T));
+    sessionStorage.setItem('__nov2','1');   /* pre-v2 Manager: Settings read-only */
     sessionStorage.setItem('__fakestate', JSON.stringify(S));
   });
 }

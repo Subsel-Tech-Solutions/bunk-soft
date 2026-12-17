@@ -93,6 +93,7 @@ async function seedPlatform(){
        without fixes_tracker.sql: the one-mode checkout. tracker-e2e.mjs
        covers the database that has it. */
     sessionStorage.setItem('__notracker','1');
+    sessionStorage.setItem('__nov2','1');
     sessionStorage.setItem('__fakestate',JSON.stringify({
       users:[{id,email:'admin@subsel.in',password:'Subsel2026Admin',name:'Avinash S',
               created_at:new Date().toISOString(),suspended:false}], admins:[id], audit:[]}));

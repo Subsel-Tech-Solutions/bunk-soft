@@ -168,6 +168,20 @@ export function createFakeClient(T, state) {
   const decMissing = what => { const e = new Error(`Could not find the table 'public.${what}' in the schema cache`); e.code = 'PGRST205'; throw e; };
   const decFnMissing = what => { const e = new Error(`Could not find the function public.${what} in the schema cache`); e.code = 'PGRST202'; throw e; };
   const isMgr = b => ['owner','manager'].includes(myRoleOn(b));
+  /* fixes_v2.sql: set sessionStorage.__nov2 for a database without it. With
+     it, the Manager (operator) edits Settings, and a closed day is locked
+     to the Manager. */
+  const noV2 = () => { try { return !!globalThis.__noV2 || !!sessionStorage.getItem('__nov2'); } catch { return !!globalThis.__noV2; } };
+  const canSet = b => isMgr(b) || (!noV2() && myRoleOn(b) === 'operator');
+  const dayClosed = (b, d) => !noV2() && !!(T.business_days.find(x => x.bunk_id === b && x.day === d) || {}).closed;
+  const dmyD = d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, ' ');
+  /* trg_day_lock */
+  const lockCheck = (b, d) => {
+    if (myRoleOn(b) === 'operator' && d && dayClosed(b, d)) {
+      const e = new Error('The day ' + dmyD(d) + ' is closed. Contact admin to make changes.'); e.code = '42501'; throw e; }
+  };
+  const DATED_TABLES = ['business_days','shifts','credit_txns','fuel_receipts','dip_readings','expenses','cash_deposits',
+    'stock_additions','oil_sales','oil_moves','oil_purchases'];
   /* fixes_tracker.sql: set sessionStorage.__notracker for a database where it
      was never run — its columns and add_expense_head() are absent. */
   const noTracker = () => { try { return !!globalThis.__noTracker || !!sessionStorage.getItem('__notracker'); } catch { return !!globalThis.__noTracker; } };
@@ -184,14 +198,11 @@ export function createFakeClient(T, state) {
        and bills are written only by their functions; an addition is deleted
        by an owner or manager. */
     if (table === 'oil_products') {
-      return op !== 'delete' && isMgr(r.bunk_id);
+      return op !== 'delete' && canSet(r.bunk_id);
     }
     if (table === 'stock_additions') return op === 'delete' && isMgr(r.bunk_id);
     if (table === 'oil_sales' || table === 'oil_moves') return false;
-    if (['products', 'tanks', 'nozzles', 'bunks'].includes(table)) {
-      const role = myRoleOn(r.bunk_id);
-      return role === 'owner' || role === 'manager';
-    }
+    if (['products', 'tanks', 'nozzles', 'bunks'].includes(table)) return canSet(r.bunk_id);
     /* Mirrors can_manage_membership in admin.sql: an owner may do anything to
        the team; a manager may do anything that does not involve an owner. */
     if (table === 'memberships') {
@@ -291,6 +302,9 @@ export function createFakeClient(T, state) {
             a[c] === b[c] ? 0 : (a[c] > b[c] ? dir : -dir)));
           if (noMigration() && MIGRATION_COLUMNS[table] && q._sel.includes(MIGRATION_COLUMNS[table]))
             throw schemaCacheError(MIGRATION_COLUMNS[table]);
+          if (noV2() && table === 'business_days' && q._sel.split(',').map(x => x.trim()).includes('closed')) {
+            const e = new Error('column business_days.closed does not exist'); e.code = '42703'; throw e; }
+          if (noV2() && table === 'oil_purchases') decMissing('oil_purchases');
           if (noTracker() && q._sel !== '*' && (TRACKER_COLS[table] || []).some(c => q._sel.split(',').map(x => x.trim()).includes(c))) {
             const e = new Error(`column ${table}.status does not exist`); e.code = '42703'; throw e; }
           if (q._limit) data = data.slice(0, q._limit);
@@ -313,6 +327,10 @@ export function createFakeClient(T, state) {
             }
             refuseMigrationColumns(table, row);
             refuseTrackerColumns(table, row);
+            if (DATED_TABLES.includes(table)) {
+              lockCheck(row.bunk_id, row.day);
+              if (table === 'business_days' && existing && existing.closed && myRoleOn(row.bunk_id) === 'operator') lockCheck(row.bunk_id, row.day);
+            }
             if (BEFORE_WRITE[table]) BEFORE_WRITE[table](row);
             if (existing) {
               /* an upsert over a reading moves stock twice unless the old
@@ -357,6 +375,7 @@ export function createFakeClient(T, state) {
           const hit = rowsOf(table).filter(r => visible(table, r)).filter(match).filter(r => canWrite(table, r, 'update'));
           refuseMigrationColumns(table, q._patch);
           refuseTrackerColumns(table, q._patch);
+          if (DATED_TABLES.includes(table)) hit.forEach(r => lockCheck(r.bunk_id, r.day));
           hit.forEach(r => {
             const before = { ...r };
             const next = { ...r, ...q._patch };
@@ -371,6 +390,8 @@ export function createFakeClient(T, state) {
           data = hit;
         } else if (q._op === 'delete') {
           const hit = rowsOf(table).filter(r => visible(table, r)).filter(match).filter(r => canWrite(table, r, 'delete'));
+          if (DATED_TABLES.includes(table)) hit.forEach(r => lockCheck(r.bunk_id, r.day));
+          if (table === 'readings') hit.forEach(r => { const sh = T.shifts.find(x => x.id === r.shift_id); if (sh) lockCheck(r.bunk_id, sh.day); });
           hit.forEach(r => {
             if (AFTER_DELETE[table]) AFTER_DELETE[table](r);
             audit(table, 'DELETE', r, null);
@@ -394,6 +415,7 @@ export function createFakeClient(T, state) {
       if (noDec()) decFnMissing('add_tank_stock');
       if (!inWin(p_bunk, p_day)) throw new Error('You do not have permission to add stock on this date.');
       chkD(p_day > todayIso(), 'Entries cannot be dated in the future.');
+      lockCheck(p_bunk, p_day);
       chkD(!(+p_qty > 0), 'Enter the litres to add.');
       const t = T.tanks.find(x => x.id === p_tank && x.bunk_id === p_bunk); if (!t) throw new Error('No such tank.');
       const was = +t.current_stock, v = Math.max(was, 0) + +p_qty;
@@ -405,7 +427,8 @@ export function createFakeClient(T, state) {
     },
     add_oil_stock: ({ p_bunk, p_oil, p_qty, p_day, p_note, p_rate, p_opening }) => {
       if (noDec()) decFnMissing('add_oil_stock');
-      if (!isMgr(p_bunk)) throw new Error('Only the owner or a manager can add oil stock.');
+      if (noV2() ? !isMgr(p_bunk) : !inWin(p_bunk, p_day || todayIso())) throw new Error('You do not have permission to add stock on this date. Contact admin.');
+      lockCheck(p_bunk, p_day || todayIso());
       chkD(!(+p_qty > 0) || +p_qty !== Math.trunc(+p_qty), 'Enter a whole number of pieces to add.');
       chkD((p_day || todayIso()) > todayIso(), 'Entries cannot be dated in the future.');
       chkD(p_rate != null && +p_rate < 0, 'The purchase rate cannot be negative.');
@@ -418,10 +441,13 @@ export function createFakeClient(T, state) {
     },
     remove_oil_stock: ({ p_bunk, p_move }) => {
       if (noDec()) decFnMissing('remove_oil_stock');
-      if (!isMgr(p_bunk)) throw new Error('Only the owner or a manager can change a purchase invoice.');
       const k = T.oil_moves.findIndex(m => m.id === p_move && m.bunk_id === p_bunk && ['stock','opening'].includes(m.kind));
       if (k < 0) throw new Error('No such purchase line.');
       const m = T.oil_moves[k], o = T.oil_products.find(x => x.id === m.oil_id);
+      if (noV2() ? !isMgr(p_bunk) : !inWin(p_bunk, m.day)) throw new Error('You do not have permission to change a purchase on this date. Contact admin.');
+      lockCheck(p_bunk, m.day);
+      if (!noV2() && m.purchase_id) { const pb = (T.oil_purchases || []).find(x => x.id === m.purchase_id);
+        chkD(true, 'This line is on purchase bill #' + (pb ? pb.bill_no : '?') + '. Cancel that bill instead.'); }
       chkD(+o.stock < +m.qty, 'Only ' + Math.max(0, +o.stock) + ' of ' + o.name + ' are in stock now — the rest were sold. It cannot come off the invoice.');
       o.stock = +o.stock - +m.qty; T.oil_moves.splice(k, 1);
       return o.stock;
@@ -429,6 +455,7 @@ export function createFakeClient(T, state) {
     record_oil_sale: ({ p_bunk, p_day, p_sale }) => {
       if (noDec()) decFnMissing('record_oil_sale');
       if (!inWin(p_bunk, p_day)) throw new Error('You do not have permission to bill on this date.');
+      lockCheck(p_bunk, p_day);
       chkD(p_day > todayIso(), 'Entries cannot be dated in the future.');
       let mode = p_sale.mode || 'Cash';
       const split = !noTracker() && p_sale.payments && typeof p_sale.payments === 'object';
@@ -527,7 +554,8 @@ export function createFakeClient(T, state) {
       const old = T.shifts.find(x => x.bunk_id === p_bunk && x.day === p_day && x.name === p_name);
       if (p_expected && (!old || old.updated_at !== p_expected)) throw new Error(
         'Somebody else saved this shift while you were working on it. Reopen the shift to see their entries before saving yours.');
-      if (old && old.closed && !mgr) throw new Error('This shift is closed and handed over. Only the owner or a manager can change it.');
+      if (old && old.closed && !mgr) throw new Error('This shift is closed and handed over. Only an admin can change it.');
+      lockCheck(p_bunk, p_day);
       const sh = p_shift || {}, closed = !!sh.closed;
       const row = { bunk_id: p_bunk, day: p_day, name: p_name, operator: sh.operator || null, closed,
         closed_at: closed ? (sh.closed_at || (old && old.closed_at) || new Date().toISOString()) : null,
@@ -561,6 +589,76 @@ export function createFakeClient(T, state) {
       return { id: s.id, updated_at: s.updated_at };
     },
 
+    /* fixes_v2.sql */
+    close_day: ({ p_bunk, p_day }) => {
+      if (noV2()) decFnMissing('close_day');
+      if (!myRoleOn(p_bunk)) throw new Error('You are not a member of this bunk.');
+      if (!inWin(p_bunk, p_day)) throw new Error('Managers can close today and yesterday only. Contact admin.');
+      chkD(p_day > todayIso(), 'A day in the future cannot be closed.');
+      chkD(dayClosed(p_bunk, p_day), 'This day is already closed.');
+      let d = T.business_days.find(x => x.bunk_id === p_bunk && x.day === p_day);
+      if (!d) { d = { bunk_id: p_bunk, day: p_day, rates: {}, opening_cash: 0, cash_counted: null }; T.business_days.push(d); }
+      const u = (T.profiles || []).find(x => x.id === me()) || {};
+      Object.assign(d, { closed: true, closed_at: new Date().toISOString(), closed_by: me(), closed_by_name: u.full_name || u.email || 'user' });
+      return { closed_at: d.closed_at, closed_by: d.closed_by_name };
+    },
+    reopen_day: ({ p_bunk, p_day }) => {
+      if (noV2()) decFnMissing('reopen_day');
+      if (!isMgr(p_bunk)) throw new Error('Only an admin can reopen a closed day.');
+      const d = T.business_days.find(x => x.bunk_id === p_bunk && x.day === p_day);
+      if (d) Object.assign(d, { closed: false, closed_at: null, closed_by: null, closed_by_name: null });
+      return null;
+    },
+    record_oil_purchase: ({ p_bunk, p_day, p_buy }) => {
+      if (noV2()) decFnMissing('record_oil_purchase');
+      if (!inWin(p_bunk, p_day)) throw new Error('You do not have permission to buy on this date. Contact admin.');
+      chkD(p_day > todayIso(), 'Entries cannot be dated in the future.');
+      lockCheck(p_bunk, p_day);
+      chkD(!Array.isArray(p_buy.items) || !p_buy.items.length, 'The purchase cart is empty.');
+      const mode = p_buy.mode || 'Cash';
+      chkD(!['Cash','Credit','UPI','Bank transfer','Cheque'].includes(mode), 'Choose how the supplier was paid.');
+      const agg = {}; p_buy.items.forEach(i => { const a = agg[i.oil_id] || (agg[i.oil_id] = { qty: 0, rate: 0 }); a.qty += +i.qty; a.rate = Math.max(a.rate, +i.rate); });
+      const items = []; let total = 0, gst = 0;
+      for (const [id, a] of Object.entries(agg).sort()) {
+        chkD(!(a.qty > 0) || a.qty !== Math.trunc(a.qty), 'Quantities must be whole numbers above zero.');
+        chkD(!(a.rate > 0), 'Every oil needs its purchase rate.');
+        const o = T.oil_products.find(x => x.id === id && x.bunk_id === p_bunk && !x.archived);
+        if (!o) throw new Error('An oil in the cart is no longer on the list.');
+        const amt = Math.round(a.qty * a.rate * 100) / 100, g = +(o.gst ?? 18);
+        items.push({ oil_id: o.id, name: o.name, sku: o.sku, qty: a.qty, rate: a.rate, gst: g, amount: amt });
+        total += amt; gst += Math.round((amt - amt / (1 + g / 100)) * 100) / 100;
+      }
+      total = Math.round(total * 100) / 100; gst = Math.round(gst * 100) / 100;
+      let paid = p_buy.paid != null && p_buy.paid !== '' ? +p_buy.paid : (mode === 'Credit' ? 0 : total);
+      chkD(paid < 0 || paid > total + 0.009, 'The amount paid must be between 0 and the bill total, ' + total.toFixed(2) + '.');
+      paid = Math.min(paid, total);
+      T.oil_purchases = T.oil_purchases || [];
+      const bill = T.oil_purchases.filter(x => x.bunk_id === p_bunk).reduce((m, x) => Math.max(m, x.bill_no), 0) + 1;
+      const id = uuid(), ref = (p_buy.supplier_bill || '').trim() || null;
+      T.oil_purchases.push({ id, bunk_id: p_bunk, day: p_day, bill_no: bill, supplier: (p_buy.supplier || '').trim() || null,
+        supplier_bill: ref, items, total, gst, mode, paid, note: (p_buy.note || '').trim() || null, voided: false,
+        created_by: me(), created_at: new Date().toISOString() });
+      items.forEach(i => { const o = T.oil_products.find(x => x.id === i.oil_id); o.stock = +o.stock + i.qty; o.buy_rate = i.rate;
+        T.oil_moves.push({ id: uuid(), bunk_id: p_bunk, oil_id: i.oil_id, day: p_day, kind: 'stock', qty: i.qty, rate: i.rate,
+          ref: ref || 'PB-' + bill, purchase_id: id, created_at: new Date().toISOString() }); });
+      return { id, bill_no: bill, total, gst, paid, balance: total - paid, mode };
+    },
+    void_oil_purchase: ({ p_bunk, p_id }) => {
+      if (noV2()) decFnMissing('void_oil_purchase');
+      const pb = (T.oil_purchases || []).find(x => x.id === p_id && x.bunk_id === p_bunk);
+      if (!pb) throw new Error('No such purchase bill.');
+      if (!inWin(p_bunk, pb.day)) throw new Error('You do not have permission to change a purchase on this date. Contact admin.');
+      lockCheck(p_bunk, pb.day);
+      chkD(pb.voided, 'This bill is already cancelled.');
+      const moves = T.oil_moves.filter(m => m.purchase_id === p_id);
+      moves.forEach(m => { const o = T.oil_products.find(x => x.id === m.oil_id);
+        chkD(+o.stock < +m.qty, 'Only ' + Math.max(0, +o.stock) + ' of ' + o.name + ' are in stock now — the rest were sold. The bill cannot be cancelled.'); });
+      moves.forEach(m => { const o = T.oil_products.find(x => x.id === m.oil_id); o.stock = +o.stock - +m.qty;
+        T.oil_moves.splice(T.oil_moves.indexOf(m), 1); });
+      pb.voided = true; pb.voided_at = new Date().toISOString();
+      return null;
+    },
+
     /* fixes_tracker.sql */
     add_expense_head: ({ p_bunk, p_head }) => {
       if (noTracker()) decFnMissing('add_expense_head');
@@ -577,8 +675,7 @@ export function createFakeClient(T, state) {
 
     /* fixes_nov.sql 5b */
     set_opening_stock: ({ p_bunk, p_tank, p_qty }) => {
-      const role = myRoleOn(p_bunk);
-      if (role !== 'owner' && role !== 'manager') throw new Error('Only the owner or a manager can set opening stock.');
+      if (!canSet(p_bunk)) throw new Error('Only the owner or a manager can set opening stock.');
       const t = T.tanks.find(x => x.id === p_tank && x.bunk_id === p_bunk);
       if (!t) throw new Error('No such tank.');
       if (!(+p_qty >= 0)) throw new Error('Enter the litres in the tank.');
@@ -594,6 +691,7 @@ export function createFakeClient(T, state) {
     record_dip: ({ p_bunk, p_day, p_tank, p_dip }) => {
       if (noMigration()) { const e = new Error(
         'Could not find the function public.record_dip in the schema cache'); e.code = 'PGRST202'; throw e; }
+      lockCheck(p_bunk, p_day);
       if (!T.memberships.some(m => m.bunk_id === p_bunk && m.user_id === me()))
         throw new Error('You do not have permission to do that.');
       if (p_dip == null || +p_dip < 0) throw new Error('Enter the measured quantity.');
