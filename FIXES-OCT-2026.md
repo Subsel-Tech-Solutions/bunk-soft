@@ -881,3 +881,32 @@ permission is exactly as before. No SQL to run.
   the list.
 - A laptop (1366 px) keeps the four jobs in one row; on a phone the sidebar
   becomes a bar across the top and everything stacks.
+
+### 17 December (v1.8.0) — two logins per bunk, and Add slip keeps your typing
+
+**Admin and Manager.** Each bunk now has two kinds of login. Subsel's admin
+console stays the super admin above them.
+
+- **Admin**: everything, as before: Dashboard, Sales Entry, Oil Sales, Stock,
+  Expenses, PL Reports, Credit, Settings, and revising rates.
+- **Manager**: runs the day. Sales Entry, Oil Sales, Stock, Expenses and
+  Credit. They can see the rate board but cannot revise it. There is no
+  Dashboard, PL Reports, Settings or Activity log, and a manager signs in
+  straight to Sales Entry.
+- No database change. On screen, the database's `owner` and `manager` roles
+  both read "Admin", and `operator` reads "Manager". So every existing manager
+  is now an Admin and every existing operator is now a Manager, with the same
+  limits operators had (entries for today and yesterday only, no deleting
+  closed records).
+- In the admin console a worker's job is either Manager or Admin. The bunk's
+  owner shows as "Admin · owner". Messages say "an admin" instead of "the
+  owner or a manager".
+- The "Operator / cashier" field on a shift is the person at the pump. It is
+  unchanged.
+
+**Add slip no longer wipes the shift.** Readings, cash, UPI and names typed on
+Sales Entry stay put when a credit slip is added or removed. They clear on
+Save or Clear, or when you move to another day or shift.
+
+Tests: `test/role-e2e.mjs` (12 checks) and `test/draft-e2e.mjs` (10 checks) are
+new. All other suites have been updated and pass.

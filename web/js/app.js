@@ -33,7 +33,21 @@ function toastHost(){
   if(!h){h=document.createElement('div');h.id='toasts';h.setAttribute('aria-live','polite');document.body.appendChild(h);}
   return h;
 }
+/* A bunk has two kinds of login (Dec 2026): an ADMIN — the database's
+   owner and manager roles, full access — and a MANAGER — the database's
+   operator role, who runs the day but does not see the dashboard, reports or
+   settings. The database keeps its three role names; only the words change. */
+const roleName=r=>r==='operator'?'Manager':'Admin';
+const roleWords=m=>String(m)
+  .replace(/\b(the|an) owner or (a )?manager\b/gi,'an admin')
+  .replace(/\bowner or manager\b/gi,'admin')
+  .replace(/\bOperators\b/g,'Managers').replace(/\boperators\b/g,'managers')
+  .replace(/\bAn operator\b/g,'A manager').replace(/\ban operator\b/g,'a manager');
+/* Screens and pages only the admin sees. */
+const ADMIN_TABS=new Set(['dash','report','setup']);
+const tabsFor=()=>repo.canConfigure()?TABS:TABS.filter(([k])=>!ADMIN_TABS.has(k));
 function toast(msg){
+  msg=roleWords(msg);
   const h=toastHost();
   const t=document.createElement('div');t.className='toast';t.textContent=msg;
   h.appendChild(t);
@@ -347,7 +361,7 @@ function download(blobOrText,filename){
 /* ============================ boot ============================ */
 export async function startApp(bunk){
   repo.setBunk(bunk.id,bunk.role);
-  S.mode='loading'; S.date=today(); S.tab='dash'; S.days={};
+  S.mode='loading'; S.date=today(); S.tab='dash'; S.days={};   /* a manager is sent on to Sales Entry by render() */
   S.config=null; S.tanks=[]; S.customers=[]; S.members=[]; S.membersLoaded=false;
   S.modal=null; S.report=null; S.range=null; S.error='';
   render();
@@ -492,6 +506,35 @@ function readOnlyReason(){
 }
 
 const TABS=[['dash','Dashboard'],['shift','Sales Entry'],['oil','Oil Sales'],['stock','Stock'],['expense','Expenses'],['report','PL Reports'],['credit','Credit'],['setup','Settings']];
+/* Unsaved typing on Sales Entry must survive a redraw. Adding or removing a
+   credit slip, unlocking an opening reading or a background refresh draws the
+   shift again from what is saved, and every reading, tender and name typed but
+   not yet saved used to vanish with it. What was typed is kept, per field,
+   until the shift is saved or cleared, or another date or shift is opened. */
+const SHIFT_DRAFT=new Map(); let SHIFT_DRAFT_KEY='';
+const draftKey=el=>el.id?'#'+el.id
+  :(el.closest('[data-noz]')?.dataset.noz||'')+'|'+el.tagName+JSON.stringify(Object.assign({},el.dataset))+(el.name||'');
+const isField=el=>el&&/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)&&el.type!=='button'&&el.type!=='submit';
+function rememberShiftField(e){
+  const el=e.target;
+  if(S.tab!=='shift'||!isField(el)||!el.closest('#view'))return;
+  if(el.id&&el.id.startsWith('cr_'))return;            /* the slip form empties itself after Add slip */
+  SHIFT_DRAFT.set(draftKey(el),el.type==='checkbox'?el.checked:el.value);
+}
+document.addEventListener('input',rememberShiftField);
+document.addEventListener('change',rememberShiftField);
+function restoreShiftDraft(){
+  const k=S.tab+'|'+S.date+'|'+S.shift;
+  if(k!==SHIFT_DRAFT_KEY){ SHIFT_DRAFT.clear(); SHIFT_DRAFT_KEY=k; return; }
+  if(S.tab!=='shift'||!SHIFT_DRAFT.size)return;
+  document.querySelectorAll('#view input, #view select, #view textarea').forEach(el=>{
+    if(!isField(el)||el.disabled||el.readOnly)return;
+    const v=SHIFT_DRAFT.get(draftKey(el)); if(v===undefined)return;
+    if(el.type==='checkbox')el.checked=v; else el.value=v;
+  });
+}
+const clearShiftDraft=()=>SHIFT_DRAFT.clear();
+
 function render(){
   const view=$('#view');
   renderStatus();
@@ -514,7 +557,8 @@ function render(){
   $('#hdName').textContent=S.config.station||'BunkSoft';
   $('#hdMeta').textContent=[S.config.brand,S.config.place].filter(Boolean).join(' · ')||'by Subsel Tech Solutions';
   $('#curDate').value=S.date;
-  $('#tabs').innerHTML=TABS.map(([k,t])=>`<button class="nv" data-tab="${k}" aria-current="${S.tab===k}">${svgIcon(k)}<span>${t}</span></button>`).join('');
+  if(!repo.canConfigure()&&ADMIN_TABS.has(S.tab))S.tab='shift';
+  $('#tabs').innerHTML=tabsFor().map(([k,t])=>`<button class="nv" data-tab="${k}" aria-current="${S.tab===k}">${svgIcon(k)}<span>${t}</span></button>`).join('');
   renderRateBoard();
   pruneForRole();
   const fn={dash:vDash,shift:vShift,oil:vOil,stock:vStock,credit:vCredit,expense:vExpense,report:vReport,setup:vSetup}[S.tab]||vDash;
@@ -522,9 +566,11 @@ function render(){
     S.membersLoaded=true;
     repo.members().then(m=>{S.members=m;render();}).catch(()=>{});
   }
-  view.innerHTML=migrationBanner()+storageBanner()+fn();
+  view.innerHTML=(migrationBanner()+storageBanner()+fn())
+    .replace(/\b(the|an) owner or (a )?manager\b/gi,'an admin').replace(/\bowner or manager\b/gi,'admin');
   if(S.modal)$('#layer').innerHTML=S.modal(); else $('#layer').innerHTML='';
   pruneForRole();
+  restoreShiftDraft();
   wireLive();
   fitChartLabels();
   /* phone: the nav is a horizontal strip — keep the active section in view */
@@ -542,14 +588,14 @@ function pruneForRole(){
 const banner=h=>`<div class="banner">${h}</div>`;
 function renderStatus(){
   const el=$('#storageDot'); if(!el)return;
-  const tone={owner:'ok',manager:'ok',operator:'wr'}[repo.role]||'wr';
+  const tone=repo.role==='operator'?'wr':'ok';
   el.className='pill '+(BUSY?'wr':tone);
-  el.textContent=BUSY?'Saving…':({owner:'Owner',manager:'Manager',operator:'Operator'}[repo.role]||'Signed in');
-  el.title='Signed in as '+(SESSION_EMAIL||'')+' — '+repo.role;
+  el.textContent=BUSY?'Saving…':(repo.role?roleName(repo.role):'Signed in');
+  el.title='Signed in as '+(SESSION_EMAIL||'')+' — '+(repo.role?roleName(repo.role):'');
 }
 function storageBanner(){
   if(repo.canConfigure())return '';
-  return banner('<b>Operator access.</b> You can run shifts, stock, credit and expenses. Rates, tanks and nozzles are read-only.');
+  return banner('<b>Manager login.</b> You run the day: shifts, oil sales, stock, expenses and credit. The dashboard, reports, rates and settings are with the admin.');
 }
 /* The database is missing supabase/fixes.sql. The app keeps working without
    it, so say plainly what is switched off and what to run — the alternative
@@ -1831,9 +1877,8 @@ function vSetup(){
         <label class="f"><span>Their BunkSoft email</span><input type="email" id="mb_email" placeholder="name@example.com"
           inputmode="email" autocapitalize="none" spellcheck="false"></label>
         <label class="f"><span>Role</span><select id="mb_role">
-          <option value="operator">Operator — runs shifts, stock, credit</option>
-          <option value="manager">Manager — also edits rates and setup</option>
-          <option value="owner">Owner — full control</option>
+          <option value="operator">Manager — runs shifts, oil sales, stock, credit</option>
+          <option value="manager">Admin — everything, with dashboard and settings</option>
         </select></label>
         <button class="btn" data-act="addmember">Give access</button>
       </div>
@@ -1843,7 +1888,7 @@ function vSetup(){
       <div class="tw" style="margin-top:12px"><table>
         <thead><tr><th>Name</th><th>Role</th><th>Since</th><th></th></tr></thead>
         <tbody>${(S.members||[]).map(m=>`<tr><td>${esc(m.name)}</td>
-          <td><span class="pill ${m.role==='owner'?'ok':''}">${esc(m.role)}</span></td>
+          <td><span class="pill ${m.role==='operator'?'':'ok'}">${esc(roleName(m.role))}${m.role==='owner'?' · owner':''}</span></td>
           <td class="num">${m.since?dmy(m.since.slice(0,10)):'—'}</td>
           <td class="r"><button class="x" data-act="delmember" data-id="${esc(m.userId)}" title="Remove access">✕</button></td></tr>`).join('')
           ||'<tr><td colspan="4" class="empty">Loading the team…</td></tr>'}
@@ -1958,6 +2003,7 @@ function wireLive(){
     tbl.addEventListener(ev,recalc);
     ['f_cash','f_card','f_upi','f_bank','f_other'].forEach(id=>$('#'+id)?.addEventListener(ev,recalc));
   });
+  if(SHIFT_DRAFT.size)recalc();      /* readings restored after a redraw: show their totals */
   const q=$('#cr_qty'), a=$('#cr_amt'), p=$('#cr_prod');
   const sync=()=>{if(!q||!p)return;const r=getDay(S.date).rates[p.value]?.sell||0; if(num(q.value))a.value=(num(q.value)*r).toFixed(2);};
   q?.addEventListener('input',sync); p?.addEventListener('change',sync);
@@ -2041,7 +2087,7 @@ document.addEventListener('click',async e=>{
       if(cs&&cs.closed&&!repo.canConfigure())return toast('A closed shift can only be cleared by the owner or a manager.');
       if(!confirm('Clear all entries for the '+S.shift+' shift on '+dmy(S.date)+'?'+
         (cs&&cs.closed?'\n\nThis shift is closed. Clearing it removes its readings and moves the tank stock back.':'')))return;
-      return mutate(()=>repo.deleteShift(S.date,S.shift),'Shift cleared.');
+      return mutate(async()=>{ await repo.deleteShift(S.date,S.shift); clearShiftDraft(); },'Shift cleared.');
     },
     'shiftreport':()=>openShiftReport(S.date,b.dataset.shift),
 
@@ -2477,6 +2523,7 @@ function saveShift(close){
     /* nozzlesFor, not the active list: a retired nozzle this shift still has
        a reading for must keep being written, or its litres vanish. */
     await repo.saveShift(S.date,nm,sh,nozzlesFor(sh),day.rates||currentRates());
+    clearShiftDraft();                 /* saved: the screen now shows the database */
   },'',{keepOnFail:e=>{
     if(e&&e.code==='stale')return false;        /* their entries win: reload */
     sh.closed=typed.closed; if(!typed.closed)sh.closedAtISO=null;

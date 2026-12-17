@@ -95,7 +95,7 @@ function fail(context, error) {
   console.error('[BunkSoft]', context, error);
   const msg = error.message || String(error);
   if (/row-level security/i.test(msg))
-    throw new Error('You do not have permission to do that. Ask the owner or a manager.');
+    throw new Error('You do not have permission to do that. Ask your admin.');
   if (/duplicate key/i.test(msg)) throw new Error('That entry already exists.');
   if (/JWT|session/i.test(msg)) throw new Error('Your session expired — please sign in again.');
   throw new Error(msg);
@@ -111,7 +111,7 @@ async function run(context, q) {
 async function runOne(context, q) {
   const data = await run(context, q);
   if (!data || (Array.isArray(data) && !data.length))
-    throw new Error('Only the owner or a manager can change this.');
+    throw new Error('Only an admin can change this.');
   return data;
 }
 

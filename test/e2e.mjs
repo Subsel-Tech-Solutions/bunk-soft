@@ -76,7 +76,7 @@ await p.fill('#au_email','owner@subsel.com'); await p.fill('#au_pass','BunkSoft2
 await p.click('#au_go'); await p.waitForTimeout(1400);
 ok('app shell opened', await shown('[data-tab="dash"]'));
 ok('bunk name in header', (await p.textContent('#hdName')).includes('Sri Balaji'));
-ok('role pill shows Owner', (await p.textContent('#storageDot')).trim()==='Owner');
+ok('role pill shows Admin', (await p.textContent('#storageDot')).trim()==='Admin');
 ok('3 tanks seeded', (await p.evaluate(()=>window.BunkSoft.S.tanks.length))===3);
 
 console.log('2. Set rates, then enter and close a shift');

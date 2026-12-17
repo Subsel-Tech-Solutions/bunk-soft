@@ -306,6 +306,18 @@ const ICON = {
 const ico = (k, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
   stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
 const initials = s => String(s || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
+/* Two kinds of bunk login (Dec 2026). The database keeps owner / manager /
+   operator; on screen owner and manager are both "Admin" (full access) and
+   operator is "Manager" (runs the day, no dashboard or settings). */
+const roleName = r => r === 'operator' ? 'Manager' : r === 'owner' ? 'Admin · owner' : 'Admin';
+/* The job choices for one person: the owner keeps "owner"; anyone else is
+   an Admin (manager) or a Manager (operator). */
+function roleOptions(cur, withNone) {
+  const opts = [['operator', 'Manager'], ['manager', 'Admin']];
+  if (cur === 'owner') opts.push(['owner', 'Admin · owner']);
+  return (withNone ? `<option value=""${cur ? '' : ' selected'}>Not on this bunk</option>` : '') +
+    opts.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${l}</option>`).join('');
+}
 const daysSince = iso => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86400000) : null;
 
 /* One status a person can read at a glance: [pill class, words]. */
@@ -380,7 +392,7 @@ function vOverview() {
     </button>
     <button class="tile" data-act="goworker">
       <span class="tico teal">${ico('user')}</span>
-      <span class="ttx"><span class="tt">Add a worker</span><span class="ts">A manager or operator for a bunk</span></span>
+      <span class="ttx"><span class="tt">Add a worker</span><span class="ts">A manager or admin for a bunk</span></span>
     </button>
     <button class="tile" data-act="gopassword">
       <span class="tico amber">${ico('key')}</span>
@@ -558,7 +570,7 @@ function vBusinesses() {
     <input type="search" id="bq" placeholder="Find a bunk — type its name, owner or town" aria-label="Find a bunk"></label>
   <div id="nb_out"></div>
   <div class="blist cards" id="btbody">${rowsBusinesses(data.businesses)}</div>
-  <div class="note">${ico('info')}<span><b>Switch off</b> closes the whole bunk: owner, manager and operator cannot
+  <div class="note">${ico('info')}<span><b>Switch off</b> closes the whole bunk: its admins and managers cannot
     sign in until you switch it on again. Nothing is deleted and no figure changes. Use it when a bill is unpaid.</span></div>`;
 }
 
@@ -589,9 +601,8 @@ function vAccounts() {
         ${data.businesses.map(b => `<option value="${esc(b.bunk_id)}">${esc(b.name)}</option>`).join('')}
       </select></label>
       <label class="f"><span>Job at that bunk</span><select id="nl_role">
-        <option value="operator">Operator — enters sales and stock</option>
-        <option value="manager">Manager — also changes rates and setup</option>
-        <option value="owner">Owner — full control</option>
+        <option value="operator">Manager — runs the day: sales, stock, oil, credit</option>
+        <option value="manager">Admin — everything, with dashboard and settings</option>
       </select></label>
       <div class="pwrow span2">
         <label class="f"><span>Password</span><input type="text" id="nl_pass" class="pw" spellcheck="false"
@@ -621,7 +632,7 @@ function rowsAccounts(list) {
       ${status}
     </div>
     <div class="bmeta">${bunks.length
-        ? bunks.map(b => `${esc(b.name)} · <b>${esc(b.role)}</b>`).join(' &nbsp;|&nbsp; ')
+        ? bunks.map(b => `${esc(b.name)} · <b>${esc(roleName(b.role))}</b>`).join(' &nbsp;|&nbsp; ')
         : 'Not on any bunk yet'} · ${a.last_sign_in_at ? 'last signed in ' + ago(a.last_sign_in_at) : 'never signed in yet'}</div>
     <div class="bacts">
       <button class="btn ghost" data-act="resetpw" data-id="${esc(a.user_id)}" data-email="${esc(a.email || '')}">${ico('key')} Password</button>
@@ -740,8 +751,7 @@ function modalTeam(bunkId) {
         <div class="av person sm">${esc(initials(t.full_name || t.email))}</div>
         <div class="bmain"><div class="bname">${esc(t.full_name || '—')}</div><div class="bsub">${esc(t.email)}</div></div>
         <select data-role-for="${esc(t.user_id)}" aria-label="Job of ${esc(t.full_name || t.email)}">
-          ${['operator','manager','owner'].map(r =>
-            `<option value="${r}"${r === t.role ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}
+          ${roleOptions(t.role)}
         </select>
         <button class="btn ghost" data-act="saverole" data-bunk="${esc(bunkId)}" data-id="${esc(t.user_id)}">Save</button>
         <button class="btn danger-ghost" data-act="unassign" data-bunk="${esc(bunkId)}" data-id="${esc(t.user_id)}"
@@ -759,9 +769,8 @@ function modalAddStaff(bunkId) {
     <label class="f"><span>Email — their username <b class="req">*</b></span><input type="email" id="as_email"
       inputmode="email" autocapitalize="none" spellcheck="false" placeholder="e.g. raja@example.com"></label>
     <label class="f"><span>Job</span><select id="as_role">
-      <option value="operator">Operator — enters sales, stock and credit</option>
-      <option value="manager">Manager — also changes rates and setup</option>
-      <option value="owner">Owner — full control of this bunk</option>
+      <option value="operator">Manager — runs the day: sales, stock, oil, credit</option>
+      <option value="manager">Admin — everything, with dashboard and settings</option>
     </select></label>
     <div class="pwrow">
       <label class="f"><span>Password</span>
@@ -794,9 +803,7 @@ function modalAttach(userId, email) {
         return `<div class="mrow">
           <div class="bmain"><div class="bname">${esc(b.name)}</div><div class="bsub">${esc(b.place || '')}</div></div>
           <select data-att-for="${esc(b.bunk_id)}" aria-label="Job at ${esc(b.name)}">
-            <option value=""${cur ? '' : ' selected'}>Not on this bunk</option>
-            ${['operator','manager','owner'].map(r =>
-              `<option value="${r}"${cur && cur.role === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}
+            ${roleOptions(cur ? cur.role : '', true)}
           </select>
           <button class="btn ghost" data-act="doattach" data-bunk="${esc(b.bunk_id)}"
             data-id="${esc(userId)}">Save</button></div>`;
@@ -1034,7 +1041,7 @@ function handle(action, el) {
     saverole: () => {
       const role = layer.querySelector(`[data-role-for="${el.dataset.id}"]`)?.value;
       return act(() => rpc('admin_set_member', { p_bunk: el.dataset.bunk, p_user: el.dataset.id, p_role: role }),
-        'Role changed to ' + role + '.');
+        'Job changed to ' + roleName(role) + '.');
     },
     unassign: () => act(async () => {
       await rpc('admin_remove_member', { p_bunk: el.dataset.bunk, p_user: el.dataset.id });
@@ -1046,7 +1053,7 @@ function handle(action, el) {
         if (role) await rpc('admin_set_member', { p_bunk: el.dataset.bunk, p_user: el.dataset.id, p_role: role });
         else await rpc('admin_remove_member', { p_bunk: el.dataset.bunk, p_user: el.dataset.id });
         closeModal();
-      }, role ? 'Access set to ' + role + '.' : 'Access removed.');
+      }, role ? 'Access set: ' + roleName(role) + '.' : 'Access removed.');
     },
 
     /* ---- administrators ---- */

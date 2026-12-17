@@ -315,6 +315,7 @@ ok('the add-staff dialog opens from it', !!(await page.$('#as_email')));
 const staffPass = await page.inputValue('#as_pass');
 await page.fill('#as_name', 'M Raja');
 await page.fill('#as_email', 'raja@example.com');
+ok('a new worker is a Manager or an Admin, nothing else', JSON.stringify(await page.$$eval('#as_role option', o => o.map(x => x.value + ':' + x.textContent.split(' —')[0]))) === '["operator:Manager","manager:Admin"]');
 await page.selectOption('#as_role', 'operator');
 await page.click('[data-act="dostaff"]'); await wait(900);
 ok('the staff login is created', /Staff login created/i.test(await page.textContent('#atoast')));
@@ -329,11 +330,9 @@ await page.click('[data-act="closemodal"]'); await wait(200);
 
 console.log('\n10. The operator signs in and gets operator powers only');
 await appSignIn('raja@example.com', staffPass);
-ok('the operator reaches the bunk', await shown('[data-tab="dash"]'));
-ok('their role shows as Operator', (await page.textContent('#storageDot')).trim() === 'Operator');
-await page.click('[data-tab="setup"]'); await wait(600);
-ok('Settings is read-only for them',
-  !(await page.$('[data-act="savecfg"]')) || /read-only|operator/i.test(await page.textContent('#view')));
+ok('the operator reaches the bunk, on Sales Entry', await shown('[data-tab="shift"]') && !(await page.$('[data-tab="dash"]')));
+ok('their role shows as Manager', (await page.textContent('#storageDot')).trim() === 'Manager');
+ok('Settings is not offered to them', !(await page.$('[data-tab="setup"]')));
 
 console.log('\n11. The owner sees their team by name');
 /* Settings -> Team used to sit on "Loading the team..." forever: the profiles

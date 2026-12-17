@@ -347,9 +347,7 @@ ok('an operator can bill', (await p.evaluate(()=>window.__T.oil_sales.length)) =
 await p.click('[data-act="closemodal"]'); await wait(200);
 await p.click('[data-act="oilview"][data-v="bills"]'); await wait(400);
 ok('but sees no cancel button', !(await p.$('#billTable [data-act="voidoil"]')));
-await p.click('[data-tab="setup"]'); await wait(1000);
-ok('Settings shows the oils read-only', await shown('#oilSettings') && await p.$eval('#oilSettings input', e=>e.disabled));
-ok('without Add oil, + Stock or Save', !(await p.$('#oilSettings [data-act="addoil"]')) && !(await p.$('#oilSettings [data-act="oilstock"]')) && !(await p.$('[data-act="saveoils"]')));
+ok('a manager login has no Settings tab', !(await p.$('[data-tab="setup"]')));
 await p.click('[data-tab="stock"]'); await wait(800);
 await p.selectOption('#as_tank', t1.id); await p.fill('#as_qty','100'); await p.click('[data-act="addstock"]'); await wait(1200);
 ok('an operator can add stock today', await tankStock(t1.id) === 3500, await toastText());

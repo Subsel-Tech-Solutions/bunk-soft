@@ -370,11 +370,11 @@ ok('and the shift reopen, closed yes → no', /closed yes → no/.test(auditTxt)
 /* ====================================================================== C-1 / C-2 */
 console.log('\nC-1, C-2. What an operator can and cannot do');
 await asOperator();
-ok('the operator is in', await shown('[data-tab="dash"]'));
+ok('the operator is in', await shown('[data-tab="shift"]'));
 ok('no Revise rates button on the rate board', !(await shown('#rateBoard [data-act="rates"]')));
 await p.click('[data-tab="shift"]'); await wait(900);
 ok('today\'s closed Morning shift is read only for them', await shown('#shiftLock'));
-ok('it says who can change it', /Only the owner or a manager can change it/.test(await p.textContent('#shiftLock')));
+ok('it says who can change it', /Only an admin can change it/.test(await p.textContent('#shiftLock')));
 ok('its boxes are locked', await p.$eval('#f_cash', e=>e.disabled) && await p.$eval('#f_closed', e=>e.disabled));
 ok('and there is no Save button to press', !(await shown('[data-act="saveshift"]')));
 const forced = await p.evaluate(async()=>{ try{ const d=window.BunkSoft.S.days[window.BunkSoft.S.date];
@@ -402,7 +402,7 @@ const cust2 = (await S()).customers.find(c=>c.name==='Annai Transports');
 await p.selectOption('#cr_cust', cust2.id); await p.fill('#cr_qty',''); await p.fill('#cr_amt','200000');
 lastDialog='';
 await p.click('[data-act="addcredit"]'); await wait(800);
-ok('an operator is refused a slip over the limit', /Only the owner or a manager can allow that/.test(await toastText()));
+ok('an operator is refused a slip over the limit', /Only an admin can allow that/.test(await toastText()));
 ok('without being offered an OK to push it through', !/Issue it anyway/.test(lastDialog));
 
 /* ====================================================================== M-5 */
