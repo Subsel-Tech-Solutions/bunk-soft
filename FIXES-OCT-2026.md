@@ -910,3 +910,12 @@ Save or Clear, or when you move to another day or shift.
 
 Tests: `test/role-e2e.mjs` (12 checks) and `test/draft-e2e.mjs` (10 checks) are
 new. All other suites have been updated and pass.
+
+### 17 December, later (v1.8.1) — managers see PL Reports and Settings
+
+- A Manager login now also has **PL Reports** and **Settings**. The Dashboard
+  is still only for the Admin.
+- In Settings a manager can see everything but cannot change it. Every field
+  is locked and the Save, Add and Delete buttons (bunk details, products,
+  tanks, nozzles, oils) are not shown. The activity log stays admin-only.
+- `test/role-e2e.mjs` now checks this (15 checks). All suites pass.

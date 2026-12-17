@@ -332,7 +332,8 @@ console.log('\n10. The operator signs in and gets operator powers only');
 await appSignIn('raja@example.com', staffPass);
 ok('the operator reaches the bunk, on Sales Entry', await shown('[data-tab="shift"]') && !(await page.$('[data-tab="dash"]')));
 ok('their role shows as Manager', (await page.textContent('#storageDot')).trim() === 'Manager');
-ok('Settings is not offered to them', !(await page.$('[data-tab="setup"]')));
+await page.click('[data-tab="setup"]'); await wait(600);
+ok('Settings is read-only for them', !(await page.$('[data-act="savecfg"]')));
 
 console.log('\n11. The owner sees their team by name');
 /* Settings -> Team used to sit on "Loading the team..." forever: the profiles

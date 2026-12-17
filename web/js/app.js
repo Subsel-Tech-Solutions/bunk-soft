@@ -35,16 +35,16 @@ function toastHost(){
 }
 /* A bunk has two kinds of login (Dec 2026): an ADMIN — the database's
    owner and manager roles, full access — and a MANAGER — the database's
-   operator role, who runs the day but does not see the dashboard, reports or
-   settings. The database keeps its three role names; only the words change. */
+   operator role, who runs the day and sees PL Reports and Settings (read-only)
+   but not the dashboard. The database keeps its three role names; only the words change. */
 const roleName=r=>r==='operator'?'Manager':'Admin';
 const roleWords=m=>String(m)
   .replace(/\b(the|an) owner or (a )?manager\b/gi,'an admin')
   .replace(/\bowner or manager\b/gi,'admin')
   .replace(/\bOperators\b/g,'Managers').replace(/\boperators\b/g,'managers')
   .replace(/\bAn operator\b/g,'A manager').replace(/\ban operator\b/g,'a manager');
-/* Screens and pages only the admin sees. */
-const ADMIN_TABS=new Set(['dash','report','setup']);
+/* Screens only the admin sees. */
+const ADMIN_TABS=new Set(['dash']);
 const tabsFor=()=>repo.canConfigure()?TABS:TABS.filter(([k])=>!ADMIN_TABS.has(k));
 function toast(msg){
   msg=roleWords(msg);
@@ -492,7 +492,10 @@ const svgIcon=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
    agree, so an operator never presses a button that cannot work. */
 const MANAGER_ONLY=new Set(['loadaudit','openstock','delpay','delreceipt','deldip','delexpense','deldeposit',
   'newcust','savecust','rates','saverates','unlockopen',
-  'deladd','addoil','addpurchase','delpurchase','saveoil','saveoils','stdoils','oilstock','saveoilstock','deloil','voidoil']);
+  'deladd','addoil','addpurchase','delpurchase','saveoil','saveoils','stdoils','oilstock','saveoilstock','deloil','voidoil',
+  /* Settings: a manager can look, only an admin changes (v1.8.1) */
+  'savecfg','addprod','delprod','saveprods','saveprod','addtank','deltank','savetanks','addnoz','delnoz','savenoz',
+  'addmember','delmember','seeddemo']);
 /* Actions that write records dated S.date. None of them may be dated in the
    future (M-1): rates are the exception, set a day ahead. */
 const DATED=new Set(['saveshift','clearshift','addcredit','delcredit','savepay','addreceipt',
@@ -584,6 +587,12 @@ function pruneForRole(){
   document.querySelectorAll('#view [data-act], #layer [data-act], #rateBoard [data-act]').forEach(el=>{
     if(MANAGER_ONLY.has(el.dataset.act))el.remove();
   });
+  /* Settings is view-only for a manager: every field is shown but locked,
+     except the bunk switcher. */
+  if(S.tab==='setup')document.querySelectorAll('#view input, #view select, #view textarea').forEach(el=>{
+    if(el.dataset.act==='switchbunk'||el.closest('[data-act="switchbunk"]'))return;
+    el.disabled=true;
+  });
 }
 const banner=h=>`<div class="banner">${h}</div>`;
 function renderStatus(){
@@ -595,7 +604,7 @@ function renderStatus(){
 }
 function storageBanner(){
   if(repo.canConfigure())return '';
-  return banner('<b>Manager login.</b> You run the day: shifts, oil sales, stock, expenses and credit. The dashboard, reports, rates and settings are with the admin.');
+  return banner('<b>Manager login.</b> You run the day: shifts, oil sales, stock, expenses and credit. You can see PL Reports and Settings; rates, tanks, nozzles and products are changed by the admin.');
 }
 /* The database is missing supabase/fixes.sql. The app keeps working without
    it, so say plainly what is switched off and what to run — the alternative

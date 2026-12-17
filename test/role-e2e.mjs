@@ -147,13 +147,19 @@ ok('an admin can revise rates', !!(await p.$('#rateBoard [data-act="rates"]')));
 console.log('\n2. Manager');
 await asOperator();
 ok('a manager lands on Sales Entry', await p.evaluate(() => window.BunkSoft.S.tab) === 'shift');
-ok('and sees Sales Entry, Oil Sales, Stock, Expenses, Credit only', JSON.stringify(await tabs()) === JSON.stringify(['shift','oil','stock','expense','credit']), JSON.stringify(await tabs()));
+ok('and sees every tab but the Dashboard', JSON.stringify(await tabs()) === JSON.stringify(['shift','oil','stock','expense','report','credit','setup']), JSON.stringify(await tabs()));
 ok('the pill says Manager', (await p.textContent('#storageDot')).trim() === 'Manager');
 ok('the rate board shows but cannot be revised', await shown('#rateBoard .rbitem') && !(await p.$('#rateBoard [data-act="rates"]')));
-for (const t of ['dash','report','setup']) {
-  await p.evaluate(t => { window.BunkSoft.S.tab = t; window.BunkSoft.render(); }, t); await wait(400);
-  ok(`asking for ${t} opens Sales Entry instead`, await p.evaluate(() => window.BunkSoft.S.tab) === 'shift');
-}
+await p.evaluate(() => { window.BunkSoft.S.tab = 'dash'; window.BunkSoft.render(); }); await wait(400);
+ok('asking for the dashboard opens Sales Entry instead', await p.evaluate(() => window.BunkSoft.S.tab) === 'shift');
+await p.click('[data-tab="report"]'); await wait(900);
+ok('PL Reports opens for a manager', await p.evaluate(() => window.BunkSoft.S.tab) === 'report' && (await p.textContent('#view')).length > 50);
+await p.click('[data-tab="setup"]'); await wait(900);
+ok('Settings opens for a manager', await p.evaluate(() => window.BunkSoft.S.tab) === 'setup');
+ok('every Settings field is locked for them', await p.$$eval('#view input:not([type=hidden])', a => a.length > 0 && a.every(x => x.disabled)));
+ok('but Settings cannot be saved by them', !(await p.$('[data-act="savecfg"]')) && !(await p.$('[data-act="saveoils"]')) && !(await p.$('#oilSettings [data-act="addoil"]')));
+const setupText = await p.textContent('#view');
+ok('Settings wording says admin, not owner or operator', !/owner or (a )?manager|Operator access/i.test(setupText));
 const view = await p.textContent('#view');
 ok('no "owner or manager" or "Operator access" wording left', !/owner or (a )?manager|Operator access/i.test(view));
 ok('no page errors', !errs.length, errs.slice(0,3).join(' | '));
