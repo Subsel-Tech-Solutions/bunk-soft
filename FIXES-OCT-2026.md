@@ -1039,3 +1039,15 @@ Found and fixed in the end-to-end test pass
 Tests: `test/v2-e2e.mjs` (46 checks, every figure of a day worked through)
 and `supabase/test_fixes_v2.sql` (46 checks). The older suites check the
 Manager as before v2 and run against a database without it.
+
+### 18 December (v2.0.1) — oil purchases on PL Reports
+
+- PL Reports → Collections now lists the period's oil purchases: the bill
+  total, what was paid and what is owed to suppliers, with a button to the
+  Oil purchase report. A purchase is stock, not a sale or a cost, so it is
+  not in Bills (those are counter sales) or in the P&L until the oil is sold.
+
+### 18 December (v2.0.2) — tracker fixes
+1. PL Reports period filter (used for Export PDF / CSV): From and To dates cannot be future dates. The date pickers stop at today, and a typed future date is refused with "From date cannot be a future date." From after To is refused too.
+2. Removed the "Switch bunk" button from the side menu. (The "Choose another bunk" button on the "Could not open this bunk" error screen stays, so a user is never stuck.)
+No SQL changes.

@@ -2356,8 +2356,8 @@ function vReport(){
       <button class="tb" data-act="range" data-r="fy">This FY</button>
     </div>
     <div class="pb"><div class="fr" style="max-width:520px">
-      <label class="f"><span>From</span><input type="date" id="rg_from" value="${from}"></label>
-      <label class="f"><span>To</span><input type="date" id="rg_to" value="${to}"></label>
+      <label class="f"><span>From</span><input type="date" id="rg_from" value="${from}" max="${today()}"></label>
+      <label class="f"><span>To</span><input type="date" id="rg_to" value="${to}" min="${from}" max="${today()}"></label>
       <button class="btn" data-act="applyrange">Apply</button>
     </div><div class="setupnote">${dmy(from)} – ${dmy(to)} · ${agg.days} business day${agg.days===1?'':'s'} with entries</div>
     ${gap.length?`<div class="setupnote" style="color:#c0392b"><b>Reading ${plural(gap.length,'day')} from the database…</b>
@@ -2399,6 +2399,15 @@ function vReport(){
           <tr class="totalrow"><td>Total billed</td><td class="r num">${money(agg.cash+agg.card+agg.upi+agg.bank+agg.credit)}</td></tr>
           <tr><td>Expenses paid from shift cash</td><td class="r num">${money(agg.shiftExp)}</td></tr>
           <tr><td>Oil sales (counter)</td><td class="r num">${money(OT.sales)}</td></tr>
+          ${(()=>{ /* v2.0.1: oil bought in the period — stock, not a cost: it becomes
+             a cost only when sold (Less: cost of oils sold) */
+            const pb=dates.flatMap(d=>(S.days[d].purBills||[]).filter(b=>!b.voided));
+            if(!pb.length)return '';
+            const tot=pb.reduce((x,b)=>x+num(b.total),0), paid=pb.reduce((x,b)=>x+num(b.paid),0);
+            return `<tr><td>Oil purchases (${plural(pb.length,'bill')})</td><td class="r num">${money(tot)}</td></tr>
+              <tr><td style="padding-left:22px;color:var(--ink-2)">paid</td><td class="r num">${money(paid)}</td></tr>
+              <tr><td style="padding-left:22px;color:var(--ink-2)">owed to suppliers</td><td class="r num ${tot-paid>0.5?'wrn':''}">${money(tot-paid)}</td></tr>
+              <tr><td colspan="2"><button class="btn ghost sm" data-act="openrep" data-r="purchase" data-range="keep">Oil purchase report</button></td></tr>`; })()}
           <tr><td>Credit recovered</td><td class="r num">${money(agg.recovered)}</td></tr>
           <tr><td>Outstanding now</td><td class="r num wrn">${money(outstanding())}</td></tr>
           <tr><td>Stock variation</td><td class="r num ${agg.varQty>=0?'pos':'neg'}">${agg.varQty>=0?'+':'−'}${nf(Math.abs(agg.varQty),0)} L</td></tr>
@@ -3129,8 +3138,12 @@ document.addEventListener('click',async e=>{
       S.rep=b.dataset.r; S.tab='report'; S.modal=null; (S.pg||(S.pg={}))['rep-'+S.rep]=1;
       render(); window.scrollTo({top:0}); setTimeout(()=>$('#reportPanel')?.scrollIntoView({block:'start'}),60);
     },
-    'applyrange':()=>{const f=$('#rg_from').value,t=$('#rg_to').value;
-      if(f&&t){S.range={from:f,to:t};loadRange(f,t);render();}},
+    'applyrange':()=>{const f=$('#rg_from').value,t=$('#rg_to').value,td=today();
+      if(!f||!t){toast('Choose both From and To dates.');return;}
+      if(f>td){toast('From date cannot be a future date.');return;}
+      if(t>td){toast('To date cannot be a future date.');return;}
+      if(f>t){toast('From date cannot be after the To date.');return;}
+      S.range={from:f,to:t};loadRange(f,t);render();},
     'copy-shift':()=>copyText(shiftText(S.report.date,S.report.shift)),
     'pdf-shift':()=>pdfShift(S.report.date,S.report.shift),
     /* the shift report's day when that report is open; otherwise the day on

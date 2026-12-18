@@ -238,6 +238,7 @@ ok('oil purchase report: PB-1, Sri Lubes, 2,400 / 2,000 / 400', /PB-1[\s\S]*Sri 
 await p.selectOption('#repPick','credit'); await wait(800);
 ok('credit report has a customer filter', await vis('#repCust'));
 const pl = await view();
+ok('PL Reports also lists the oil purchase: 2,400, paid 2,000, owed 400', /Oil purchases \(1 bill\)[\s\S]*2,400[\s\S]*paid[\s\S]*2,000[\s\S]*owed to suppliers[\s\S]*400/.test(pl));
 ok('P&L: oil sales 1,080 and cost of oils 960', /Lubricant oil sales \(counter\)[\s\S]*1,080/.test(pl) && /Less: cost of oils sold[\s\S]*960/.test(pl));
 
 console.log('\n5. Close day (point 1)');
@@ -276,6 +277,17 @@ console.log('\n7. Cancel a purchase bill');
 await p.click('[data-tab="oil"]'); await wait(600); await p.click('[data-act="oilview"][data-v="purchase"]'); await wait(400);
 await p.click('[data-act="voidpur"]'); await wait(1300);
 ok('only 6 of the 10 are left, so the bill cannot be cancelled', /cannot be cancelled|rest were sold/.test(await p.textContent('#toasts').catch(()=>'')) || await p.evaluate(()=>!window.__T.oil_purchases[0].voided));
+
+console.log('\n8. v2.0.2: PL Reports dates and Switch bunk');
+ok('no Switch bunk button in the side menu', !(await p.$('.sideacct [data-act="switchbunk"]')));
+await p.click('[data-tab="report"]'); await wait(700);
+const td = await p.evaluate(()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');});
+ok('From date cannot pick a future date', (await p.getAttribute('#rg_from','max'))===td);
+ok('To date cannot pick a future date', (await p.getAttribute('#rg_to','max'))===td);
+const before = await p.evaluate(()=>JSON.stringify(window.BunkSoft.S.range));
+await p.fill('#rg_from','2099-01-01'); await p.fill('#rg_to','2099-01-31');
+await p.click('[data-act="applyrange"]'); await wait(500);
+ok('a typed future From date is refused', /future date/.test(await p.textContent('#toasts').catch(()=>'')) && await p.evaluate(()=>JSON.stringify(window.BunkSoft.S.range))===before);
 ok('no page errors', !errs.length, errs.slice(0,3).join(' | '));
 console.log(`\n  ${pass} passed, ${fail} failed`);
 await b.close(); server.close();
